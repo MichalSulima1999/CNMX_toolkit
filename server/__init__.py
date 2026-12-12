@@ -1,0 +1,1 @@
+"""Serwer lokalny CNMX Toolkit."""

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CNMX Toolkit — inwentarz danych</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>CNMX Toolkit</h1>
+      <span class="badge badge-soft" id="version">M0</span>
+    </div>
+    <div class="meta">
+      <span id="gameDir" class="muted">—</span>
+      <span id="generated" class="muted"></span>
+      <button id="refresh" class="btn" type="button">Odśwież</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="cards" id="cards" aria-label="Podsumowanie"></section>
+
+    <section class="warnings" id="warnings" hidden>
+      <h2>Uwagi</h2>
+      <ul id="warningList"></ul>
+    </section>
+
+    <nav class="tabs" id="tabs" aria-label="Tabele"></nav>
+
+    <section class="panel">
+      <div class="toolbar">
+        <div>
+          <h2 id="tableTitle">—</h2>
+          <p class="muted small" id="tableSource"></p>
+        </div>
+        <div class="toolbar-right">
+          <input id="search" type="search" placeholder="Szukaj ID / nazwy / wartości…" autocomplete="off">
+          <label class="check"><input id="onlyIssues" type="checkbox"> tylko problemy</label>
+          <span class="muted small" id="rowCount"></span>
+        </div>
+      </div>
+
+      <div id="freeIds" class="freeids" hidden>
+        <h3>Wolne ID</h3>
+        <div id="freeIdsList" class="chips"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="dataTable">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+        <p id="empty" class="muted empty" hidden>Brak wierszy.</p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="detail" class="detail">
+    <form method="dialog" class="detail-head">
+      <div>
+        <h2 id="detailTitle">—</h2>
+        <p class="muted small" id="detailSub"></p>
+      </div>
+      <button class="btn" value="close" type="submit">Zamknij</button>
+    </form>
+    <div id="detailBody" class="detail-body"></div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
