@@ -19,7 +19,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .cif import CifEditor
 from .goods import GOODTYPES_REL, ValidationError, _clean_quoted, _parse_int, _strip_quotes
+from .graphics import (
+    LANDSCAPES_PAL_DIR_REL,
+    PALETTES_CIF_REL,
+    GraphicsError,
+    append_palette_cif_entry,
+    find_palette_entry,
+    recolor_pcx_bytes,
+    resolve_pcx_path,
+    sanitize_slug,
+    validate_pcx_bytes,
+)
 from .inifile import IniError, IniFile, Section
 from .safeio import Change, apply_changes
 
@@ -30,6 +42,20 @@ HOUSES_REL = Path("CN.PLMOD") / "types" / "houses.ini"
 HOUSE_NAMES_REL = Path("CN.PLMOD") / "stringstext" / "gameobjects" / "houses.ini"
 HOUSE_GFX_REL = Path("CN.PLMOD") / "budynki12" / "houses" / "houses.ini"
 JOBTYPES_REL = Path("Data") / "logic" / "jobtypes.ini"
+
+
+@dataclass
+class CustomHouseGraphicSpec:
+    """Opcjonalna zmiana palety budynku (`existing` / `recolor` / `upload`)."""
+
+    mode: str = "existing"
+    palette_names: list[str] | None = None  # dla mode="existing"
+    palette_name: str = ""  # dla mode="recolor"/"upload"
+    source_pcx: str = "haus01.pcx"
+    hex_color: str = "#8b5e3c"
+    strength: float = 0.75
+    brightness: float = 1.0
+    pcx_bytes: bytes | None = None
 
 
 @dataclass
@@ -45,6 +71,7 @@ class CreateHouseRequest:
     productions: list[int] | None = None  # lista good_id
     stocks: list[tuple[int, int, int]] | None = None  # (good_id, capacity, mode)
     replace_name: bool = False
+    custom_graphic: CustomHouseGraphicSpec | None = None
 
 
 @dataclass
@@ -189,10 +216,17 @@ def _clone_gfx_lines(
     gfx_sec: Section,
     new_house_id: int,
     edit_name: str,
+    palette_override: list[str] | None = None,
 ) -> list[str]:
     out: list[str] = []
     replaced_name = False
     replaced_type = False
+    replaced_pal = False
+    pal_line = (
+        "GfxPalette " + " ".join(f'"{p}"' for p in palette_override)
+        if palette_override
+        else None
+    )
     for i in range(gfx_sec.start, gfx_sec.end):
         txt = gfx_ini.line_text(i)
         stripped = txt.lstrip()
@@ -202,6 +236,11 @@ def _clone_gfx_lines(
         elif stripped.startswith("LogicType ") or stripped.startswith("LogicType\t"):
             out.append(f"LogicType 0 {new_house_id}")
             replaced_type = True
+        elif pal_line and (
+            stripped.startswith("GfxPalette ") or stripped.startswith("GfxPalette\t")
+        ):
+            out.append(pal_line)
+            replaced_pal = True
         else:
             out.append(txt)
     # Usun koncowe puste linie z klonowanego bloku (separator dodamy sami)
@@ -211,12 +250,16 @@ def _clone_gfx_lines(
         out.insert(1, f'EditName "{edit_name}"')
     if not replaced_type:
         out.insert(2, f"LogicType 0 {new_house_id}")
+    if pal_line and not replaced_pal:
+        out.append(pal_line)
     return out
 
 
 def plan_create_house(
     game_dir: str | Path,
     req: CreateHouseRequest,
+    *,
+    cif2txt: Path | None = None,
 ) -> HousePlan:
     """Waliduje i planuje transakcje utworzenia nowego budynku (bez zapisu)."""
     game = Path(game_dir)
@@ -355,6 +398,57 @@ def plan_create_house(
             if mode not in (0, 1):
                 errors.append(f"logicstock mode dla dobra {good_id} musi byc 0 albo 1")
 
+    # Opcjonalna zmiana palety budynku
+    cg = req.custom_graphic
+    palette_override: list[str] | None = None
+    cg_pcx_path: Path | None = None
+    cg_pcx_bytes: bytes | None = None
+    cg_pal_editor: CifEditor | None = None
+    cg_pal_name = ""
+    if cg is not None:
+        if cg.mode == "existing":
+            names = [p.strip() for p in (cg.palette_names or []) if p and p.strip()]
+            if not names:
+                errors.append("wybierz co najmniej jedna palete budynku")
+            else:
+                for nm in names:
+                    _clean_quoted(nm, "custom_graphic.palette_names", errors)
+                palette_override = names
+        elif cg.mode in ("recolor", "upload"):
+            slug = sanitize_slug(cg.palette_name or debugname or f"house_{req.house_id}", f"house_{req.house_id}")
+            if not slug.startswith("haus") and not slug.startswith("house"):
+                slug = f"house_{slug}"
+            cg_pal_name = slug
+            cg_pcx_path = game / LANDSCAPES_PAL_DIR_REL / f"{cg_pal_name}.pcx"
+            if cg_pcx_path.exists():
+                errors.append(f"plik palety budynku juz istnieje: {cg_pcx_path.name}")
+            try:
+                if cg.mode == "upload":
+                    if not cg.pcx_bytes:
+                        errors.append("brak przeslanych bajtow pliku PCX dla budynku")
+                    else:
+                        cg_pcx_bytes = validate_pcx_bytes(cg.pcx_bytes)
+                else:
+                    src_pcx = resolve_pcx_path(game, "houses", cg.source_pcx)
+                    cg_pcx_bytes = recolor_pcx_bytes(
+                        src_pcx.read_bytes(),
+                        cg.hex_color,
+                        strength=cg.strength,
+                        brightness=cg.brightness,
+                    )
+            except (GraphicsError, FileNotFoundError) as exc:
+                errors.append(str(exc))
+            pal_cif = game / PALETTES_CIF_REL
+            if not pal_cif.is_file():
+                errors.append(f"brak pliku: {pal_cif}")
+            else:
+                cg_pal_editor = CifEditor(game, pal_cif, cif2txt=cif2txt)
+                if find_palette_entry(cg_pal_editor.ini, cg_pal_name) is not None:
+                    errors.append(f"paleta '{cg_pal_name}' juz istnieje w palettes.cif")
+            palette_override = [cg_pal_name]
+        else:
+            errors.append(f"nieznany tryb custom_graphic.mode: {cg.mode!r}")
+
     if errors:
         raise ValidationError(errors, warnings)
 
@@ -384,11 +478,21 @@ def plan_create_house(
     changes.append(Change.from_ini(names_ini, names_path))
 
     # 3. CN.PLMOD/budynki12/houses/houses.ini
-    gfx_lines = _clone_gfx_lines(gfx_ini, gfx_source, req.house_id, edit_name)
+    gfx_lines = _clone_gfx_lines(
+        gfx_ini, gfx_source, req.house_id, edit_name, palette_override=palette_override
+    )
     if len(gfx_ini) > 0 and gfx_ini.line_text(len(gfx_ini) - 1).strip():
         gfx_ini.append_lines([""])
     gfx_ini.append_lines(gfx_lines)
     changes.append(Change.from_ini(gfx_ini, gfx_path))
+
+    # 4. Nowa paleta PCX + palettes.cif (opcjonalnie)
+    if cg_pcx_path is not None and cg_pcx_bytes is not None:
+        rel_pcx = (LANDSCAPES_PAL_DIR_REL / cg_pcx_path.name).as_posix()
+        changes.append(Change.new_file(cg_pcx_path, cg_pcx_bytes))
+        if cg_pal_editor is not None:
+            append_palette_cif_entry(cg_pal_editor, cg_pal_name, rel_pcx)
+            changes.append(cg_pal_editor.make_change())
 
     warnings.append(
         "Pamietaj: aby gracze mogli budowac nowy budynek w grze, dopisz `allowhouse "
@@ -407,6 +511,8 @@ def plan_create_house(
         "display_name_sg": sg_name,
         "display_name_pl": pl_name,
         "edit_name": edit_name,
+        "palette_override": palette_override,
+        "custom_palette_name": cg_pal_name or None,
         "files": [str(c.path.relative_to(game)) for c in changes],
     }
     return HousePlan(changes=changes, warnings=warnings, summary=summary)
@@ -418,10 +524,11 @@ def apply_create_house(
     *,
     backup_root: str | Path | None = None,
     dry_run: bool = True,
+    cif2txt: Path | None = None,
 ) -> dict:
     """Planuje i opcjonalnie zapisuje transakcje utworzenia budynku."""
     game = Path(game_dir)
-    plan = plan_create_house(game, req)
+    plan = plan_create_house(game, req, cif2txt=cif2txt)
     result = apply_changes(
         plan.changes,
         backup_root=backup_root,

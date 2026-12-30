@@ -1,4 +1,4 @@
-/* CNMX Toolkit — inwentarz i bezpieczne kreatory danych (M1/M2) */
+/* CNMX Toolkit — inwentarz, przyjazne kreatory i edytor palet PCX */
 "use strict";
 
 const CREATOR_TABS = {
@@ -16,6 +16,8 @@ const state = {
   onlyIssues: false,
   goodPreviewJson: null,
   housePreviewJson: null,
+  goodUploadBase64: null,
+  houseUploadBase64: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -57,6 +59,14 @@ function el(tag, cls, text) {
   return node;
 }
 
+function optionEl(value, label, { disabled = false, selected = false } = {}) {
+  const opt = el("option", null, label);
+  opt.value = String(value);
+  opt.disabled = disabled;
+  opt.selected = selected;
+  return opt;
+}
+
 function firstValue(row, key) {
   const values = row.fields?.[key];
   if (!values || !values.length) return "";
@@ -89,6 +99,18 @@ function issueIdsFor(name) {
   (table.out_of_range || []).forEach((id) => ids.add(id));
   return ids;
 }
+
+function invalidateGoodPreview() {
+  $("goodApplyBtn").disabled = true;
+  state.goodPreviewJson = null;
+}
+
+function invalidateHousePreview() {
+  $("houseApplyBtn").disabled = true;
+  state.housePreviewJson = null;
+}
+
+/* ---------- Inwentarz ---------- */
 
 function renderCards() {
   const box = $("cards");
@@ -257,6 +279,238 @@ function openDetail(row) {
   $("detail").showModal();
 }
 
+/* ---------- Pomocnicze: selecty, wiersze, palety ---------- */
+
+function buildGoodSelect(defaultId, { includeNone = false, noneLabel = "(brak)" } = {}) {
+  const sel = el("select");
+  if (includeNone) sel.append(optionEl("0", noneLabel));
+  const seen = new Set();
+  for (const g of state.options?.goods || []) {
+    if (seen.has(g.id)) continue;
+    seen.add(g.id);
+    sel.append(optionEl(g.id, `${g.id}: ${g.name || "(bez nazwy)"}`));
+  }
+  if (defaultId !== undefined && defaultId !== null) sel.value = String(defaultId);
+  return sel;
+}
+
+function buildJobSelect(defaultId, { includeNone = false, noneLabel = "(brak)" } = {}) {
+  const sel = el("select");
+  if (includeNone) sel.append(optionEl("0", noneLabel));
+  for (const j of state.options?.jobs || []) {
+    sel.append(optionEl(j.id, `${j.id}: ${j.name || "(bez nazwy)"}`));
+  }
+  if (defaultId !== undefined && defaultId !== null) sel.value = String(defaultId);
+  return sel;
+}
+
+function fillSelectWithOptions(select, items, { preserve = true, preferred = null } = {}) {
+  const prev = preserve ? select.value : "";
+  select.replaceChildren();
+  for (const item of items) {
+    select.append(optionEl(item.value, item.label, { disabled: !!item.disabled }));
+  }
+  if (prev && items.some((x) => String(x.value) === prev && !x.disabled)) {
+    select.value = prev;
+  } else if (preferred !== null && items.some((x) => String(x.value) === String(preferred) && !x.disabled)) {
+    select.value = String(preferred);
+  }
+}
+
+function addGoodInputRow(defaultId = 5) {
+  const row = el("div", "row-item");
+  const sel = buildGoodSelect(defaultId);
+  const del = el("button", "btn btn-sm", "Usuń");
+  del.type = "button";
+  del.addEventListener("click", () => { row.remove(); invalidateGoodPreview(); });
+  sel.addEventListener("change", invalidateGoodPreview);
+  row.append(sel, del);
+  $("goodInputsList").append(row);
+  invalidateGoodPreview();
+}
+
+function addHouseWorkerRow(defaultJob = 56, defaultCount = 1) {
+  const row = el("div", "row-item");
+  const sel = buildJobSelect(defaultJob);
+  const cnt = el("input");
+  cnt.type = "number";
+  cnt.min = "1";
+  cnt.max = "99";
+  cnt.value = String(defaultCount);
+  cnt.title = "Liczba pracowników";
+  const del = el("button", "btn btn-sm", "Usuń");
+  del.type = "button";
+  del.addEventListener("click", () => { row.remove(); invalidateHousePreview(); });
+  sel.addEventListener("change", invalidateHousePreview);
+  cnt.addEventListener("input", invalidateHousePreview);
+  row.append(sel, cnt, del);
+  $("houseWorkersList").append(row);
+  invalidateHousePreview();
+}
+
+function addHouseProdRow(defaultGood = 66) {
+  const row = el("div", "row-item");
+  const sel = buildGoodSelect(defaultGood);
+  const del = el("button", "btn btn-sm", "Usuń");
+  del.type = "button";
+  del.addEventListener("click", () => { row.remove(); invalidateHousePreview(); });
+  sel.addEventListener("change", invalidateHousePreview);
+  row.append(sel, del);
+  $("houseProdsList").append(row);
+  invalidateHousePreview();
+}
+
+function addHouseStockRow(defaultGood = 66, defaultCap = 15, defaultMode = 0) {
+  const row = el("div", "row-item");
+  const sel = buildGoodSelect(defaultGood);
+  const cap = el("input");
+  cap.type = "number";
+  cap.min = "0";
+  cap.max = "9999";
+  cap.value = String(defaultCap);
+  cap.title = "Pojemność magazynu";
+  const mode = el("select");
+  mode.append(
+    optionEl("0", "0: wytwarzany (wyjście)"),
+    optionEl("1", "1: przyjmowany (wejście / HQ)"),
+  );
+  mode.value = String(defaultMode);
+  const del = el("button", "btn btn-sm", "Usuń");
+  del.type = "button";
+  del.addEventListener("click", () => { row.remove(); invalidateHousePreview(); });
+  [sel, mode].forEach((n) => n.addEventListener("change", invalidateHousePreview));
+  cap.addEventListener("input", invalidateHousePreview);
+  row.append(sel, cap, mode, del);
+  $("houseStocksList").append(row);
+  invalidateHousePreview();
+}
+
+function drawPaletteCanvas(canvas, colors) {
+  if (!canvas || !colors) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const cellW = w / 256;
+  for (let i = 0; i < Math.min(256, colors.length); i++) {
+    const [r, g, b] = colors[i];
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(Math.floor(i * cellW), 0, Math.ceil(cellW), h);
+  }
+}
+
+async function refreshPalettePreview(kind) {
+  const isGood = kind === "goods";
+  const file = $(isGood ? "goodSourcePcxSelect" : "houseSourcePcxSelect").value;
+  if (!file) return;
+  const color = $(isGood ? "goodHexColor" : "houseHexColor").value;
+  const strength = $(isGood ? "goodStrength" : "houseStrength").value;
+  const brightness = $(isGood ? "goodBrightness" : "houseBrightness").value;
+  $(isGood ? "goodStrengthVal" : "houseStrengthVal").textContent = `${Math.round(Number(strength) * 100)}%`;
+  $(isGood ? "goodBrightVal" : "houseBrightVal").textContent = Number(brightness).toFixed(2);
+  try {
+    const q = new URLSearchParams({ kind, file, color, strength, brightness });
+    const data = await api(`/api/palette?${q.toString()}`);
+    drawPaletteCanvas($(isGood ? "goodPalOrigCanvas" : "housePalOrigCanvas"), data.original);
+    drawPaletteCanvas($(isGood ? "goodPalNewCanvas" : "housePalNewCanvas"), data.recolored);
+  } catch {
+    // podglad opcjonalny — nie blokuje formularza
+  }
+}
+
+function extractDominantHexFromImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 48;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, size, size);
+        const data = ctx.getImageData(0, 0, size, size).data;
+        let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3] / 255;
+          if (a < 0.25) continue;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          // Lekko faworyzujemy piksele o wyzszym nasyceniu, zeby biale tlo nie zagluszalo koloru.
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+          const weight = a * (0.25 + sat * 1.5);
+          rSum += r * weight;
+          gSum += g * weight;
+          bSum += b * weight;
+          wSum += weight;
+        }
+        URL.revokeObjectURL(url);
+        if (wSum <= 0) return reject(new Error("Obrazek jest pusty lub przezroczysty."));
+        const toHex = (v) => Math.max(0, Math.min(255, Math.round(v / wSum))).toString(16).padStart(2, "0");
+        resolve(`#${toHex(rSum)}${toHex(gSum)}${toHex(bSum)}`);
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Nie udało się odczytać obrazka."));
+    };
+    img.src = url;
+  });
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Nie udało się odczytać pliku .pcx."));
+    reader.readAsDataURL(file);
+  });
+}
+
+/* ---------- Wypełnianie list rozwijanych ---------- */
+
+function syncGoodGfxUI() {
+  const mode = $("goodGfxMode").value;
+  $("goodExistingPalWrap").hidden = mode !== "existing";
+  const custom = mode === "recolor" || mode === "upload";
+  $("goodCustomGfxBox").hidden = !custom;
+  $("goodRecolorControls").hidden = mode !== "recolor";
+  $("goodUploadControls").hidden = mode !== "upload";
+  if (mode === "recolor") refreshPalettePreview("goods");
+}
+
+function syncGoodLtUI() {
+  const val = $("goodLtSelect").value;
+  $("goodNewLtBox").hidden = val !== "__new__";
+}
+
+function syncHouseGfxUI() {
+  const mode = $("houseGfxMode").value;
+  $("houseExistingPalWrap").hidden = mode !== "existing";
+  const custom = mode === "recolor" || mode === "upload";
+  $("houseCustomGfxBox").hidden = !custom;
+  $("houseRecolorControls").hidden = mode !== "recolor";
+  $("houseUploadControls").hidden = mode !== "upload";
+  if (mode === "recolor") refreshPalettePreview("houses");
+}
+
+function syncGoodIdHint() {
+  const sel = $("goodIdSelect");
+  const entry = (state.options?.free_good_entries || []).find((x) => String(x.id) === sel.value);
+  if (entry && entry.existing_name) {
+    $("goodReplaceName").checked = true;
+  }
+}
+
 function populateCreatorOptions() {
   const opts = state.options;
   if (!opts) return;
@@ -265,50 +519,151 @@ function populateCreatorOptions() {
   const reg = opts.cnmx_registry || { count: 0, max: 32 };
   $("cnmxRegistryBadge").textContent = `cnmx_goods.ini: ${reg.count} / ${reg.max}`;
 
-  const goodSource = $("goodSourceSelect");
-  const prevGoodSource = goodSource.value;
-  goodSource.replaceChildren();
-  for (const g of opts.goods || []) {
-    const opt = el("option", null, `${g.id}: ${g.name || "(bez nazwy)"}${g.duplicate ? " [duplikat]" : ""}`);
-    opt.value = String(g.id);
-    if (g.duplicate) opt.disabled = true;
-    goodSource.append(opt);
-  }
-  if (prevGoodSource) goodSource.value = prevGoodSource;
-  else if ((opts.goods || []).some((g) => g.id === 66)) goodSource.value = "66";
+  // Dobre: wolne ID z informacja o istniejacej nazwie
+  fillSelectWithOptions(
+    $("goodIdSelect"),
+    (opts.free_good_entries || []).map((e) => ({
+      value: e.id,
+      label: e.existing_name
+        ? `${e.id} (uwaga: ma nazwę „${e.existing_name}”)`
+        : `${e.id} (wolne${e.id > 66 ? ", >66 Phase 2" : ""})`,
+    })),
+    { preferred: (opts.free_good_ids || [])[0] ?? null },
+  );
 
-  const palSelect = $("goodPaletteSelect");
-  const prevPal = palSelect.value;
-  palSelect.replaceChildren();
-  palSelect.append(Object.assign(el("option", null, "(brak palety)"), { value: "" }));
-  for (const pal of opts.palettes || []) {
-    const opt = el("option", null, pal);
-    opt.value = pal;
-    palSelect.append(opt);
-  }
-  if (prevPal) palSelect.value = prevPal;
+  fillSelectWithOptions(
+    $("goodSourceSelect"),
+    (opts.goods || []).map((g) => ({
+      value: g.id,
+      label: `${g.id}: ${g.name || "(bez nazwy)"}${g.duplicate ? " [duplikat — zablokowane]" : ""}`,
+      disabled: g.duplicate,
+    })),
+    { preferred: 66 },
+  );
 
-  const houseSource = $("houseSourceSelect");
-  const prevHouseSource = houseSource.value;
-  houseSource.replaceChildren();
-  for (const h of opts.houses || []) {
-    const label = `${h.id}: ${h.name || "(bez nazwy)"}${h.single_level_gfx ? "" : " [wielopoziomowy]"}`;
-    const opt = el("option", null, label);
-    opt.value = String(h.id);
-    if (!h.single_level_gfx) opt.disabled = true;
-    houseSource.append(opt);
-  }
-  if (prevHouseSource) houseSource.value = prevHouseSource;
-  else if ((opts.houses || []).some((h) => h.id === 57 && h.single_level_gfx)) houseSource.value = "57";
+  fillSelectWithOptions(
+    $("goodCategorySelect"),
+    [
+      { value: "", label: "(brak wpisu w goodcategories.ini)" },
+      ...(opts.categories || []).map((c) => ({ value: c.id, label: `${c.id}: ${c.label}` })),
+    ],
+  );
 
-  const goodIdInput = $("goodForm").elements.good_id;
-  if (!goodIdInput.value && (opts.free_good_ids || []).length) {
-    goodIdInput.value = String(opts.free_good_ids[0]);
-  }
-  const houseIdInput = $("houseForm").elements.house_id;
-  if (!houseIdInput.value && (opts.free_house_ids || []).length) {
-    houseIdInput.value = String(opts.free_house_ids[0]);
-  }
+  fillSelectWithOptions(
+    $("goodLtSelect"),
+    [
+      { value: "1", label: "1: void (brak sterty — tylko ≤ 66)" },
+      { value: "__new__", label: "+ Utwórz nowy typ krajobrazu i stertę" },
+      ...(opts.landscape_types || [])
+        .filter((lt) => lt.id !== 1)
+        .map((lt) => ({ value: lt.id, label: `${lt.id}: ${lt.name || "(bez nazwy)"}` })),
+    ],
+    { preferred: 1 },
+  );
+
+  fillSelectWithOptions(
+    $("goodNewLtIdSelect"),
+    (opts.free_landscape_ids || []).map((id) => ({ value: id, label: `${id} (wolny)` })),
+  );
+
+  fillSelectWithOptions(
+    $("goodPileTemplateSelect"),
+    (opts.pile_templates || []).map((p) => ({
+      value: p.editname,
+      label: `${p.editname} (paleta: ${p.palette || "?"})`,
+    })),
+    { preferred: "stone pile 01" },
+  );
+
+  fillSelectWithOptions(
+    $("goodPaletteSelect"),
+    [
+      { value: "", label: "(brak palety)" },
+      ...(opts.palettes || []).map((p) => ({ value: p, label: p })),
+    ],
+    { preferred: "good_stone" },
+  );
+
+  fillSelectWithOptions(
+    $("goodCarryColorSelect"),
+    (opts.carry_colors || []).map((c) => ({ value: c, label: c })),
+    { preferred: "colors grey dark" },
+  );
+
+  fillSelectWithOptions(
+    $("goodSourcePcxSelect"),
+    (opts.good_pcx_files || []).map((f) => ({ value: f.name, label: f.name })),
+    { preferred: "goods_stone.pcx" },
+  );
+
+  // Rejestr CNMX — listy z nazwami
+  const jobItems = [
+    { value: "0", label: "0: (brak)" },
+    ...(opts.jobs || []).map((j) => ({ value: j.id, label: `${j.id}: ${j.name || "(bez nazwy)"}` })),
+  ];
+  const houseItems = [
+    { value: "0", label: "0: (brak)" },
+    ...(opts.houses || []).map((h) => ({ value: h.id, label: `${h.id}: ${h.name || "(bez nazwy)"}` })),
+  ];
+  const goodWithNone = [
+    { value: "0", label: "0: (brak / pomiń)" },
+    ...(opts.goods || []).map((g) => ({ value: g.id, label: `${g.id}: ${g.name || "(bez nazwy)"}` })),
+  ];
+  fillSelectWithOptions($("goodRegJobSelect"), jobItems, { preferred: 0 });
+  fillSelectWithOptions($("goodRegHouseSelect"), houseItems, { preferred: 0 });
+  fillSelectWithOptions($("goodRegCarryTypeSelect"), goodWithNone, { preferred: 0 });
+  fillSelectWithOptions($("goodRegCarrySourceSelect"), goodWithNone, { preferred: 0 });
+  fillSelectWithOptions(
+    $("goodRegIconFallbackSelect"),
+    (opts.goods || []).map((g) => ({ value: g.id, label: `${g.id}: ${g.name || "(bez nazwy)"}` })),
+    { preferred: 3 },
+  );
+
+  // Budynki
+  fillSelectWithOptions(
+    $("houseIdSelect"),
+    (opts.free_house_entries || []).map((e) => ({
+      value: e.id,
+      label: e.existing_name
+        ? `${e.id} (uwaga: ma nazwę „${e.existing_name}”)`
+        : `${e.id} (wolne)`,
+    })),
+    { preferred: (opts.free_house_ids || [])[0] ?? null },
+  );
+
+  fillSelectWithOptions(
+    $("houseSourceSelect"),
+    (opts.houses || []).map((h) => ({
+      value: h.id,
+      label: `${h.id}: ${h.name || "(bez nazwy)"}${h.single_level_gfx ? "" : " [wielopoziomowy — zablokowane]"}`,
+      disabled: !h.single_level_gfx,
+    })),
+    { preferred: 57 },
+  );
+
+  fillSelectWithOptions(
+    $("houseMainTypeSelect"),
+    [
+      { value: "", label: "(zachowaj z wzorca)" },
+      ...(opts.logicmaintypes || []).map((m) => ({ value: m.id, label: `${m.id}: ${m.label}` })),
+    ],
+  );
+
+  fillSelectWithOptions(
+    $("houseExistingPalSelect"),
+    (opts.house_palettes || []).map((p) => ({ value: p, label: p })),
+    { preferred: "house02" },
+  );
+
+  fillSelectWithOptions(
+    $("houseSourcePcxSelect"),
+    (opts.house_pcx_files || []).map((f) => ({ value: f.name, label: f.name })),
+    { preferred: "haus01.pcx" },
+  );
+
+  syncGoodGfxUI();
+  syncGoodLtUI();
+  syncHouseGfxUI();
 }
 
 async function ensureOptions() {
@@ -318,26 +673,58 @@ async function ensureOptions() {
   populateCreatorOptions();
 }
 
+/* ---------- Budowa payloadów ---------- */
+
 function readGoodPayload() {
   const f = $("goodForm").elements;
+  const ltMode = $("goodLtSelect").value;
+  const isNewLt = ltMode === "__new__";
+  const landscapetype = isNewLt ? $("goodNewLtIdSelect").value : ltMode;
+
+  let productionInputs = null;
+  if (!$("goodInputsUseSource").checked) {
+    productionInputs = Array.from($("goodInputsList").querySelectorAll("select")).map((s) =>
+      Number(s.value),
+    );
+  }
+
+  const gfxMode = $("goodGfxMode").value;
   const payload = {
     good_id: f.good_id.value,
     source_id: f.source_id.value,
     engine_name: f.engine_name.value,
     display_name_sg: f.display_name_sg.value,
     display_name_pl: f.display_name_pl.value,
-    palette: f.palette.value,
-    landscapetype: f.landscapetype.value,
+    palette: gfxMode === "existing" ? f.palette.value : "",
+    landscapetype,
     category: f.category.value,
-    production_input_goods: f.production_input_goods.value.trim() || null,
+    production_input_goods: productionInputs,
     atomic_for_production: f.atomic_for_production.value,
     is_input: f.is_input.checked,
     is_house: f.is_house.checked,
     is_map: f.is_map.checked,
     clear_harvest_fields: f.clear_harvest_fields.checked,
-    register_landscape_map: f.register_landscape_map.checked,
+    register_landscape_map: f.register_landscape_map.checked || isNewLt,
     replace_name: f.replace_name.checked,
   };
+
+  if (gfxMode === "recolor" || gfxMode === "upload") {
+    payload.custom_graphic = {
+      mode: gfxMode,
+      palette_name: f.gfx_palette_name.value,
+      human_palette_name: f.gfx_human_name.value,
+      carry_color: f.gfx_carry_color.value,
+      source_pcx: f.gfx_source_pcx.value,
+      hex_color: f.gfx_hex_color.value,
+      strength: f.gfx_strength.value,
+      brightness: f.gfx_brightness.value,
+      pcx_base64: gfxMode === "upload" ? state.goodUploadBase64 : null,
+      create_landscape: isNewLt,
+      pile_template: f.pile_template.value,
+      pile_editname: f.pile_editname.value,
+    };
+  }
+
   if (f.reg_enabled.checked) {
     payload.registry = {
       enabled: true,
@@ -353,7 +740,33 @@ function readGoodPayload() {
 
 function readHousePayload() {
   const f = $("houseForm").elements;
-  return {
+
+  let workers = null;
+  if (!$("houseWorkersUseSource").checked) {
+    workers = Array.from($("houseWorkersList").querySelectorAll(".row-item")).map((row) => {
+      const sel = row.querySelector("select");
+      const cnt = row.querySelector('input[type="number"]');
+      return [Number(sel.value), Number(cnt.value)];
+    });
+  }
+
+  let productions = null;
+  if (!$("houseProdsUseSource").checked) {
+    productions = Array.from($("houseProdsList").querySelectorAll("select")).map((s) =>
+      Number(s.value),
+    );
+  }
+
+  let stocks = null;
+  if (!$("houseStocksUseSource").checked) {
+    stocks = Array.from($("houseStocksList").querySelectorAll(".row-item")).map((row) => {
+      const sels = row.querySelectorAll("select");
+      const cap = row.querySelector('input[type="number"]');
+      return [Number(sels[0].value), Number(cap.value), Number(sels[1].value)];
+    });
+  }
+
+  const payload = {
     house_id: f.house_id.value,
     source_id: f.source_id.value,
     debugname: f.debugname.value,
@@ -361,12 +774,33 @@ function readHousePayload() {
     display_name_pl: f.display_name_pl.value,
     edit_name: f.edit_name.value,
     logicmaintype: f.logicmaintype.value,
-    productions: f.productions.value.trim() || null,
-    workers: f.workers.value.trim() || null,
-    stocks: f.stocks.value.trim() || null,
+    workers,
+    productions,
+    stocks,
     replace_name: f.replace_name.checked,
   };
+
+  const gfxMode = $("houseGfxMode").value;
+  if (gfxMode === "existing") {
+    payload.custom_graphic = {
+      mode: "existing",
+      palette_names: [f.house_existing_pal.value],
+    };
+  } else if (gfxMode === "recolor" || gfxMode === "upload") {
+    payload.custom_graphic = {
+      mode: gfxMode,
+      palette_name: f.house_gfx_palette_name.value,
+      source_pcx: f.house_source_pcx.value,
+      hex_color: f.house_hex_color.value,
+      strength: f.house_strength.value,
+      brightness: f.house_brightness.value,
+      pcx_base64: gfxMode === "upload" ? state.houseUploadBase64 : null,
+    };
+  }
+  return payload;
 }
+
+/* ---------- Wynik transakcji / diff ---------- */
 
 function renderDiff(container, text) {
   const pre = el("pre", "diff-pre");
@@ -376,8 +810,7 @@ function renderDiff(container, text) {
     else if (line.startsWith("+")) cls = "diff-add";
     else if (line.startsWith("-")) cls = "diff-del";
     else if (line.startsWith("@@")) cls = "diff-hunk";
-    const span = el("div", cls, line);
-    pre.append(span);
+    pre.append(el("div", cls, line));
   }
   container.append(pre);
 }
@@ -422,7 +855,8 @@ function renderTxSuccess(box, data, isWrite) {
 
   for (const ch of data.changes || []) {
     const block = el("div", "diff-block");
-    block.append(el("div", "diff-head", `${ch.rel_path}  (${ch.old_size} B → ${ch.new_size} B)`));
+    const tag = ch.is_new ? " [NOWY PLIK]" : "";
+    block.append(el("div", "diff-head", `${ch.rel_path}${tag}  (${ch.old_size} B → ${ch.new_size} B)`));
     if (ch.diff) renderDiff(block, ch.diff);
     box.append(block);
   }
@@ -430,15 +864,13 @@ function renderTxSuccess(box, data, isWrite) {
 
 async function runGoodPreview() {
   const box = $("goodResult");
-  const applyBtn = $("goodApplyBtn");
-  applyBtn.disabled = true;
-  state.goodPreviewJson = null;
+  invalidateGoodPreview();
   try {
     const payload = readGoodPayload();
     const data = await postJson("/api/goods/preview", payload);
     state.goodPreviewJson = JSON.stringify(payload);
     renderTxSuccess(box, data, false);
-    applyBtn.disabled = false;
+    $("goodApplyBtn").disabled = false;
   } catch (error) {
     renderTxError(box, error);
   }
@@ -446,18 +878,16 @@ async function runGoodPreview() {
 
 async function runGoodApply() {
   const box = $("goodResult");
-  const applyBtn = $("goodApplyBtn");
   const payload = readGoodPayload();
   if (JSON.stringify(payload) !== state.goodPreviewJson) {
-    applyBtn.disabled = true;
+    invalidateGoodPreview();
     renderTxError(box, new Error("Formularz zmienił się po podglądzie — kliknij ponownie 'Podgląd diff'."));
     return;
   }
   if (!window.confirm(`Zapisać nowe dobro #${payload.good_id} z backupem?`)) return;
-  applyBtn.disabled = true;
+  invalidateGoodPreview();
   try {
     const data = await postJson("/api/goods/apply", payload);
-    state.goodPreviewJson = null;
     state.options = null;
     renderTxSuccess(box, data, true);
     await loadReport();
@@ -469,15 +899,13 @@ async function runGoodApply() {
 
 async function runHousePreview() {
   const box = $("houseResult");
-  const applyBtn = $("houseApplyBtn");
-  applyBtn.disabled = true;
-  state.housePreviewJson = null;
+  invalidateHousePreview();
   try {
     const payload = readHousePayload();
     const data = await postJson("/api/houses/preview", payload);
     state.housePreviewJson = JSON.stringify(payload);
     renderTxSuccess(box, data, false);
-    applyBtn.disabled = false;
+    $("houseApplyBtn").disabled = false;
   } catch (error) {
     renderTxError(box, error);
   }
@@ -485,18 +913,16 @@ async function runHousePreview() {
 
 async function runHouseApply() {
   const box = $("houseResult");
-  const applyBtn = $("houseApplyBtn");
   const payload = readHousePayload();
   if (JSON.stringify(payload) !== state.housePreviewJson) {
-    applyBtn.disabled = true;
+    invalidateHousePreview();
     renderTxError(box, new Error("Formularz zmienił się po podglądzie — kliknij ponownie 'Podgląd diff'."));
     return;
   }
   if (!window.confirm(`Zapisać nowy budynek #${payload.house_id} z backupem?`)) return;
-  applyBtn.disabled = true;
+  invalidateHousePreview();
   try {
     const data = await postJson("/api/houses/apply", payload);
-    state.housePreviewJson = null;
     state.options = null;
     renderTxSuccess(box, data, true);
     await loadReport();
@@ -505,6 +931,8 @@ async function runHouseApply() {
     renderTxError(box, error);
   }
 }
+
+/* ---------- Nawigacja i zdarzenia ---------- */
 
 async function selectTab(name) {
   state.tab = name;
@@ -592,25 +1020,114 @@ function bindEvents() {
     state.onlyIssues = event.target.checked;
     renderTable();
   });
-  $("goodRegToggle").addEventListener("change", (event) => {
-    $("goodRegFields").hidden = !event.target.checked;
+
+  // Dobro: widocznosc sekcji
+  $("goodIdSelect").addEventListener("change", () => { syncGoodIdHint(); invalidateGoodPreview(); });
+  $("goodLtSelect").addEventListener("change", () => { syncGoodLtUI(); invalidateGoodPreview(); });
+  $("goodGfxMode").addEventListener("change", () => { syncGoodGfxUI(); invalidateGoodPreview(); });
+  $("goodRegToggle").addEventListener("change", (e) => {
+    $("goodRegFields").hidden = !e.target.checked;
+    invalidateGoodPreview();
   });
-  $("goodForm").addEventListener("input", () => {
-    $("goodApplyBtn").disabled = true;
-    state.goodPreviewJson = null;
+  $("goodInputsUseSource").addEventListener("change", (e) => {
+    $("goodInputsEditor").hidden = e.target.checked;
+    if (!e.target.checked && $("goodInputsList").children.length === 0) addGoodInputRow(5);
+    invalidateGoodPreview();
   });
-  $("goodForm").addEventListener("change", () => {
-    $("goodApplyBtn").disabled = true;
-    state.goodPreviewJson = null;
+  $("goodAddInputBtn").addEventListener("click", () => addGoodInputRow(5));
+
+  // Dobro: podglad palety + pobieranie koloru z obrazka + upload PCX
+  ["goodSourcePcxSelect", "goodHexColor", "goodStrength", "goodBrightness"].forEach((id) => {
+    $(id).addEventListener("input", () => refreshPalettePreview("goods"));
+    $(id).addEventListener("change", () => refreshPalettePreview("goods"));
   });
-  $("houseForm").addEventListener("input", () => {
-    $("houseApplyBtn").disabled = true;
-    state.housePreviewJson = null;
+  $("goodPickFromImageBtn").addEventListener("click", () => $("goodColorFromImage").click());
+  $("goodColorFromImage").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const hex = await extractDominantHexFromImage(file);
+      $("goodHexColor").value = hex;
+      invalidateGoodPreview();
+      refreshPalettePreview("goods");
+    } catch (err) {
+      renderTxError($("goodResult"), err);
+    }
+    e.target.value = "";
   });
-  $("houseForm").addEventListener("change", () => {
-    $("houseApplyBtn").disabled = true;
-    state.housePreviewJson = null;
+  $("goodPcxUpload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) { state.goodUploadBase64 = null; $("goodPcxUploadInfo").textContent = "Nie wybrano pliku."; return; }
+    try {
+      state.goodUploadBase64 = await readFileAsBase64(file);
+      $("goodPcxUploadInfo").textContent = `Wczytano: ${file.name} (${file.size} B)`;
+      invalidateGoodPreview();
+    } catch (err) {
+      state.goodUploadBase64 = null;
+      renderTxError($("goodResult"), err);
+    }
   });
+
+  // Budynek: widocznosc sekcji
+  $("houseGfxMode").addEventListener("change", () => { syncHouseGfxUI(); invalidateHousePreview(); });
+  $("houseWorkersUseSource").addEventListener("change", (e) => {
+    $("houseWorkersEditor").hidden = e.target.checked;
+    if (!e.target.checked && $("houseWorkersList").children.length === 0) addHouseWorkerRow(56, 1);
+    invalidateHousePreview();
+  });
+  $("houseProdsUseSource").addEventListener("change", (e) => {
+    $("houseProdsEditor").hidden = e.target.checked;
+    if (!e.target.checked && $("houseProdsList").children.length === 0) addHouseProdRow(66);
+    invalidateHousePreview();
+  });
+  $("houseStocksUseSource").addEventListener("change", (e) => {
+    $("houseStocksEditor").hidden = e.target.checked;
+    if (!e.target.checked && $("houseStocksList").children.length === 0) addHouseStockRow(66, 15, 0);
+    invalidateHousePreview();
+  });
+  $("houseAddWorkerBtn").addEventListener("click", () => addHouseWorkerRow(56, 1));
+  $("houseAddProdBtn").addEventListener("click", () => addHouseProdRow(66));
+  $("houseAddStockBtn").addEventListener("click", () => addHouseStockRow(66, 15, 0));
+
+  // Budynek: podglad palety + pobieranie koloru z obrazka + upload PCX
+  ["houseSourcePcxSelect", "houseHexColor", "houseStrength", "houseBrightness"].forEach((id) => {
+    $(id).addEventListener("input", () => refreshPalettePreview("houses"));
+    $(id).addEventListener("change", () => refreshPalettePreview("houses"));
+  });
+  $("housePickFromImageBtn").addEventListener("click", () => $("houseColorFromImage").click());
+  $("houseColorFromImage").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const hex = await extractDominantHexFromImage(file);
+      $("houseHexColor").value = hex;
+      invalidateHousePreview();
+      refreshPalettePreview("houses");
+    } catch (err) {
+      renderTxError($("houseResult"), err);
+    }
+    e.target.value = "";
+  });
+  $("housePcxUpload").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) { state.houseUploadBase64 = null; $("housePcxUploadInfo").textContent = "Nie wybrano pliku."; return; }
+    try {
+      state.houseUploadBase64 = await readFileAsBase64(file);
+      $("housePcxUploadInfo").textContent = `Wczytano: ${file.name} (${file.size} B)`;
+      invalidateHousePreview();
+    } catch (err) {
+      state.houseUploadBase64 = null;
+      renderTxError($("houseResult"), err);
+    }
+  });
+
+  // Reset podgladu przy zmianie pol
+  $("goodForm").addEventListener("input", invalidateGoodPreview);
+  $("goodForm").addEventListener("change", invalidateGoodPreview);
+  $("houseForm").addEventListener("input", invalidateHousePreview);
+  $("houseForm").addEventListener("change", invalidateHousePreview);
+
+  // Akcje
   $("goodPreviewBtn").addEventListener("click", runGoodPreview);
   $("goodApplyBtn").addEventListener("click", runGoodApply);
   $("housePreviewBtn").addEventListener("click", runHousePreview);

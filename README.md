@@ -59,6 +59,11 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
   w `Data/text/<lang>/strings/gameobjects/goods.ini` i przelicza nagłówek CIF.
 * Opcjonalnie dopisuje `[goodgraphics]` w `Data/engine2d/inis/goods/goodgraphics.cif`
   (re-use istniejącej palety `good_*` z `randompalette.cif`, weryfikacja round-trip).
+* Opcjonalnie nowa grafika/paleta (`core/graphics.py`): rekolor istniejącej palety
+  `.pcx` (z podglądem 256 kolorów w UI i pobieraniem dominującego koloru z pliku PNG/JPG)
+  albo upload własnego 8-bitowego `.pcx` → zapis do `Data/engine2d/bin/palettes/goods/`,
+  rejestracja w `palettes.cif` i `randompalette.cif`, oraz opcjonalne utworzenie nowego
+  `landscapetype` (`transition 3 <lt> 2 -1 <id>`) i sterty w `landscapes.cif`.
 * Opcjonalnie dopisuje `[modded_good]` w `CN.PLMOD/types/cnmx_goods.ini` (limit 32),
   kategorię `1..6` w `CN.PLMOD/types/goodcategories.ini` (kategoria `0` zabroniona)
   oraz mapowanie `<landscapetype> = <id>` w `CN.PLMOD/types/landscape_good_map.ini`.
@@ -74,13 +79,19 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
 * Dopisuje/nadpisuje nazwę PL w `CN.PLMOD/stringstext/gameobjects/houses.ini`.
 * Klonuje 1-poziomowy blok `[GfxHouse]` w `CN.PLMOD/budynki12/houses/houses.ini`
   (unikalne `EditName`, `LogicType 0 <house_id>`).
+* Opcjonalna zmiana palety budynku: wybór istniejącej palety, rekolor bazowego
+  `.pcx` (`haus*.pcx`) albo upload własnego 8-bitowego `.pcx` → `palettes/landscapes/`
+  + `palettes.cif` + `GfxPalette` w `[GfxHouse]`.
+* Przyjazne listy rozwijane z nazwami dla wszystkich ID (wolne ID, wzorce, składniki,
+  pracownicy, produkcja, magazyn, `logicmaintype`, kategoria, rejestr CNMX).
 * Przypomina o ręcznym wpisie `allowhouse`/`needforhouse` w `tribetypes.ini`
   oraz (jeśli istnieje) `EdytorByRemik\ejkfhsnkjehbhouses.ini`.
 
 ### API HTTP (`server/app.py`)
 
 * `GET /api/health`, `/api/report`, `/api/tables`, `/api/table?name=...`
-* `GET /api/options` — wzorce, wolne ID, palety `good_*`, typy krajobrazu, stan `cnmx_goods.ini`
+* `GET /api/options` — wzorce, wolne ID (z info o istniejącej nazwie), palety, `.pcx`, szablony stert, typy `logicmaintype`/kategorie, stan `cnmx_goods.ini`
+* `GET /api/palette?kind=goods|houses&file=...&color=...` — podgląd palety 256 kolorów (oryginalnej i po rekolorze)
 * `POST /api/goods/preview` / `POST /api/goods/apply`
 * `POST /api/houses/preview` / `POST /api/houses/apply`
 
@@ -101,16 +112,16 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
 python -m unittest discover -s tests -v
 ```
 
-47 testów: inwentarz, serwer (smoke + endpointy kreatorów na kopiach),
+52 testy: inwentarz, serwer (smoke + podgląd palet + endpointy kreatorów na kopiach),
 `test_inifile.py`, `test_cif.py`, `test_safeio.py`, `test_goods.py`,
-`test_houses.py`. **Testy nigdy nie modyfikują prawdziwych danych gry** — wszystkie
+`test_houses.py`, `test_graphics.py`. **Testy nigdy nie modyfikują prawdziwych danych gry** — wszystkie
 edycje wykonywane są na kopiach w katalogu tymczasowym.
 
 ## Struktura
 
 ```
 core/    parsowanie INI/CIF, tabele, nazwy, limity, inwentarz,
-         inifile.py, cif.py, safeio.py, goods.py, houses.py
+         inifile.py, cif.py, safeio.py, graphics.py, goods.py, houses.py
 server/  lokalny serwer HTTP + API JSON (inwentarz + preview/apply kreatorów)
 web/     interfejs (HTML/CSS/JS, bez zależności zewnętrznych)
 tests/   testy read-only na grze + testy I/O/kreatorów/API na kopiach

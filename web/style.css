@@ -80,6 +80,7 @@ code {
 .btn-primary:hover:not(:disabled) { background: #1858bd; color: #fff; }
 .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-danger:hover:not(:disabled) { background: #8f1c14; color: #fff; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
 
 .page { padding: 20px 24px 40px; max-width: 1500px; margin: 0 auto; }
 
@@ -233,7 +234,22 @@ td.mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
   padding: 10px 12px 12px;
   margin: 0;
 }
-.fieldset legend { padding: 0 6px; }
+.fieldset legend { padding: 0 6px; font-weight: 600; font-size: 13px; }
+.inner-box {
+  background: #f8fafc;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.custom-gfx-box { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f7; }
+.color-row { display: flex; align-items: center; gap: 8px; }
+.color-row input[type="color"] { width: 46px; height: 34px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+.pal-preview { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.pal-preview canvas { display: block; width: 100%; height: 28px; border: 1px solid var(--line); border-radius: 6px; image-rendering: pixelated; }
+.row-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.row-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.row-item select { min-width: 220px; flex: 1 1 220px; }
+.row-item input[type="number"] { width: 96px; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; padding-top: 4px; }
 
 .tx-result {

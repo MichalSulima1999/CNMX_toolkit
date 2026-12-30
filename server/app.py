@@ -7,6 +7,8 @@ Uruchomienie:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import mimetypes
 import sys
@@ -27,6 +29,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from core.goods import (  # noqa: E402
     CreateGoodRequest,
+    CustomGoodGraphicSpec,
     MAX_MODDED_GOODS,
     ModdedGoodRegistrySpec,
     ValidationError,
@@ -35,16 +38,48 @@ from core.goods import (  # noqa: E402
     list_landscape_types,
     list_modded_goods_registry,
 )
+from core.graphics import (  # noqa: E402
+    GraphicsError,
+    MAX_PCX_UPLOAD_BYTES,
+    extract_pcx_palette,
+    list_house_palette_names,
+    list_pcx_files,
+    list_pile_templates,
+    list_randompalette_patch_colors,
+    recolor_pcx_bytes,
+    resolve_pcx_path,
+)
 from core.houses import (  # noqa: E402
     CreateHouseRequest,
+    CustomHouseGraphicSpec,
     apply_create_house,
     find_single_level_gfx_house_ids,
 )
 from core.inventory import VERSION, build_report, build_table_detail  # noqa: E402
+from core.names import load_names  # noqa: E402
 from core.safeio import ConflictError, SafeIOError  # noqa: E402
 from core.tables import TABLES  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "config.json"
+
+LOGIC_MAIN_TYPES = [
+    {"id": 1, "label": "Kwatera / Magazyn"},
+    {"id": 2, "label": "Dom mieszkalny"},
+    {"id": 3, "label": "Budynek produkcyjny"},
+    {"id": 4, "label": "Szkoła / Koszary"},
+    {"id": 5, "label": "Wieża / Obrona"},
+    {"id": 6, "label": "Pojazdy / Transport"},
+    {"id": 7, "label": "Cud świata"},
+]
+
+GOOD_CATEGORIES = [
+    {"id": 1, "label": "Zakładka 1"},
+    {"id": 2, "label": "Zakładka 2"},
+    {"id": 3, "label": "Zakładka 3"},
+    {"id": 4, "label": "Zakładka 4"},
+    {"id": 5, "label": "Zakładka 5"},
+    {"id": 6, "label": "Zakładka 6"},
+]
 
 
 def load_config() -> dict:
@@ -80,11 +115,35 @@ def _opt_int(payload: dict, key: str, *, default: int | None = None) -> int | No
     raise ValidationError([f"pole '{key}' musi byc liczba calkowita"])
 
 
+def _opt_float(payload: dict, key: str, default: float) -> float:
+    raw = payload.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError([f"pole '{key}' musi byc liczba: {raw!r}"]) from exc
+
+
 def _req_int(payload: dict, key: str) -> int:
     value = _opt_int(payload, key, default=None)
     if value is None:
         raise ValidationError([f"brak wymaganego pola liczbowego '{key}'"])
     return value
+
+
+def _decode_pcx_base64(raw: str | None) -> bytes | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if "," in text and text.lower().startswith("data:"):
+        text = text.split(",", 1)[1]
+    if len(text) > (MAX_PCX_UPLOAD_BYTES * 2):
+        raise ValidationError([f"plik PCX przekracza limit {MAX_PCX_UPLOAD_BYTES} B"])
+    try:
+        return base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValidationError([f"niepoprawne dane base64 pliku PCX: {exc}"]) from exc
 
 
 def _parse_int_list(raw, key: str) -> list[int] | None:
@@ -160,6 +219,26 @@ def parse_good_request(payload: dict) -> CreateGoodRequest:
             carry_source=_opt_int(registry_raw, "carry_source", default=0) or 0,
             icon_fallback=_opt_int(registry_raw, "icon_fallback", default=3) or 0,
         )
+
+    cg_raw = payload.get("custom_graphic")
+    custom_graphic: CustomGoodGraphicSpec | None = None
+    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("recolor", "upload"):
+        mode = str(cg_raw["mode"])
+        custom_graphic = CustomGoodGraphicSpec(
+            mode=mode,
+            palette_name=str(cg_raw.get("palette_name") or ""),
+            human_palette_name=str(cg_raw.get("human_palette_name") or ""),
+            carry_color=str(cg_raw.get("carry_color") or "colors grey"),
+            source_pcx=str(cg_raw.get("source_pcx") or "goods_stone.pcx"),
+            hex_color=str(cg_raw.get("hex_color") or "#6b7280"),
+            strength=_opt_float(cg_raw, "strength", 0.85),
+            brightness=_opt_float(cg_raw, "brightness", 1.0),
+            pcx_bytes=_decode_pcx_base64(cg_raw.get("pcx_base64")) if mode == "upload" else None,
+            create_landscape=bool(cg_raw.get("create_landscape", False)),
+            pile_template=str(cg_raw.get("pile_template") or "stone pile 01"),
+            pile_editname=str(cg_raw.get("pile_editname") or ""),
+        )
+
     return CreateGoodRequest(
         good_id=_req_int(payload, "good_id"),
         source_id=_req_int(payload, "source_id"),
@@ -180,6 +259,7 @@ def parse_good_request(payload: dict) -> CreateGoodRequest:
         register_landscape_map=bool(payload.get("register_landscape_map", False)),
         replace_name=bool(payload.get("replace_name", False)),
         registry=registry,
+        custom_graphic=custom_graphic,
         allow_duplicate_source=bool(payload.get("allow_duplicate_source", False)),
     )
 
@@ -189,6 +269,29 @@ def parse_house_request(payload: dict) -> CreateHouseRequest:
         raise ValidationError(["oczekiwano obiektu JSON"])
     workers_raw = _parse_tuples(payload.get("workers"), "workers", 2)
     stocks_raw = _parse_tuples(payload.get("stocks"), "stocks", 3)
+
+    cg_raw = payload.get("custom_graphic")
+    custom_graphic: CustomHouseGraphicSpec | None = None
+    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("existing", "recolor", "upload"):
+        mode = str(cg_raw["mode"])
+        pal_names_raw = cg_raw.get("palette_names")
+        if isinstance(pal_names_raw, str):
+            pal_names = [pal_names_raw.strip()] if pal_names_raw.strip() else []
+        elif isinstance(pal_names_raw, list):
+            pal_names = [str(p).strip() for p in pal_names_raw if str(p).strip()]
+        else:
+            pal_names = None
+        custom_graphic = CustomHouseGraphicSpec(
+            mode=mode,
+            palette_names=pal_names,
+            palette_name=str(cg_raw.get("palette_name") or ""),
+            source_pcx=str(cg_raw.get("source_pcx") or "haus01.pcx"),
+            hex_color=str(cg_raw.get("hex_color") or "#8b5e3c"),
+            strength=_opt_float(cg_raw, "strength", 0.75),
+            brightness=_opt_float(cg_raw, "brightness", 1.0),
+            pcx_bytes=_decode_pcx_base64(cg_raw.get("pcx_base64")) if mode == "upload" else None,
+        )
+
     return CreateHouseRequest(
         house_id=_req_int(payload, "house_id"),
         source_id=_req_int(payload, "source_id"),
@@ -201,6 +304,7 @@ def parse_house_request(payload: dict) -> CreateHouseRequest:
         productions=_parse_int_list(payload.get("productions"), "productions"),
         stocks=[(a, b, c) for a, b, c in stocks_raw] if stocks_raw is not None else None,
         replace_name=bool(payload.get("replace_name", False)),
+        custom_graphic=custom_graphic,
     )
 
 
@@ -227,9 +331,13 @@ class AppState:
             houses_detail = build_table_detail(self.game_dir, "houses", self.lang, CACHE_DIR)
             jobs_detail = build_table_detail(self.game_dir, "jobs", self.lang, CACHE_DIR)
             dup_goods = set(report["tables"]["goods"].get("duplicates", {}).keys())
+            good_name_strings = load_names(self.game_dir, "goods", self.lang, CACHE_DIR)
+            house_name_strings = load_names(self.game_dir, "houses", self.lang, CACHE_DIR)
             single_gfx = find_single_level_gfx_house_ids(self.game_dir)
             lt_map = list_landscape_types(self.game_dir)
             reg_rows = list_modded_goods_registry(self.game_dir)
+            free_goods = report["tables"]["goods"].get("free_ids", [])
+            free_houses = report["tables"]["houses"].get("free_ids", [])
             return {
                 "backup_root": str(self.backup_root),
                 "goods": [
@@ -241,7 +349,11 @@ class AppState:
                     for row in goods_detail["rows"]
                     if row["id"] is not None
                 ],
-                "free_good_ids": report["tables"]["goods"].get("free_ids", []),
+                "free_good_ids": free_goods,
+                "free_good_entries": [
+                    {"id": gid, "existing_name": good_name_strings.get(gid) or ""}
+                    for gid in free_goods
+                ],
                 "houses": [
                     {
                         "id": row["id"],
@@ -251,13 +363,24 @@ class AppState:
                     for row in houses_detail["rows"]
                     if row["id"] is not None
                 ],
-                "free_house_ids": report["tables"]["houses"].get("free_ids", []),
+                "free_house_ids": free_houses,
+                "free_house_entries": [
+                    {"id": hid, "existing_name": house_name_strings.get(hid) or ""}
+                    for hid in free_houses
+                ],
                 "jobs": [
                     {"id": row["id"], "name": row["name"] or ""}
                     for row in jobs_detail["rows"]
                     if row["id"] is not None
                 ],
                 "palettes": list_good_palettes(self.game_dir),
+                "good_pcx_files": list_pcx_files(self.game_dir, "goods"),
+                "house_pcx_files": list_pcx_files(self.game_dir, "houses"),
+                "house_palettes": list_house_palette_names(self.game_dir),
+                "carry_colors": list_randompalette_patch_colors(self.game_dir),
+                "pile_templates": list_pile_templates(self.game_dir),
+                "logicmaintypes": LOGIC_MAIN_TYPES,
+                "categories": GOOD_CATEGORIES,
                 "landscape_types": [
                     {"id": k, "name": v} for k, v in sorted(lt_map.items())
                 ],
@@ -268,6 +391,28 @@ class AppState:
                     "entries": reg_rows,
                 },
             }
+
+    def palette_preview(
+        self,
+        kind: str,
+        filename: str,
+        *,
+        color: str | None = None,
+        strength: float = 0.85,
+        brightness: float = 1.0,
+    ) -> dict:
+        if kind not in ("goods", "houses"):
+            raise GraphicsError(f"niepoprawny rodzaj palety: {kind!r}")
+        path = resolve_pcx_path(self.game_dir, kind, filename)
+        raw = path.read_bytes()
+        original = [list(rgb) for rgb in extract_pcx_palette(raw)]
+        payload: dict = {"kind": kind, "file": filename, "original": original}
+        if color:
+            recolored_raw = recolor_pcx_bytes(
+                raw, color, strength=strength, brightness=brightness
+            )
+            payload["recolored"] = [list(rgb) for rgb in extract_pcx_palette(recolored_raw)]
+        return payload
 
     def goods_tx(self, payload: dict, *, dry_run: bool) -> dict:
         req = parse_good_request(payload)
@@ -356,6 +501,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.state.report())
             elif path == "/api/options":
                 self._json(200, self.state.options())
+            elif path == "/api/palette":
+                query = parse_qs(parts.query)
+                kind = (query.get("kind") or ["goods"])[0]
+                filename = (query.get("file") or [""])[0]
+                color = (query.get("color") or [None])[0]
+                strength = float((query.get("strength") or ["0.85"])[0])
+                brightness = float((query.get("brightness") or ["1.0"])[0])
+                self._json(
+                    200,
+                    self.state.palette_preview(
+                        kind, filename, color=color, strength=strength, brightness=brightness
+                    ),
+                )
             elif path == "/api/table":
                 query = parse_qs(parts.query)
                 name = (query.get("name") or [""])[0]
@@ -372,6 +530,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
             else:
                 self._static(path)
+        except GraphicsError as exc:
+            self._error(400, str(exc))
+        except ValueError as exc:
+            self._error(400, str(exc))
         except KeyError as exc:
             self._error(404, str(exc))
         except FileNotFoundError as exc:

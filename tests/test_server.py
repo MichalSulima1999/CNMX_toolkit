@@ -81,7 +81,24 @@ class ServerSmokeTest(unittest.TestCase):
         data = json.loads(body)
         self.assertIn("good_coal", data["palettes"])
         self.assertIn(50, data["free_good_ids"])
+        self.assertTrue(any(e["id"] == 50 and e["existing_name"] for e in data["free_good_entries"]))
+        self.assertTrue(any(f["name"] == "goods_stone.pcx" for f in data["good_pcx_files"]))
+        self.assertTrue(any(f["name"] == "haus01.pcx" for f in data["house_pcx_files"]))
+        self.assertIn("house01", data["house_palettes"])
+        self.assertIn("colors grey dark", data["carry_colors"])
+        self.assertTrue(any(p["editname"] == "stone pile 01" for p in data["pile_templates"]))
+        self.assertEqual(len(data["logicmaintypes"]), 7)
+        self.assertEqual(len(data["categories"]), 6)
         self.assertTrue(any(h["id"] == 57 and h["single_level_gfx"] for h in data["houses"]))
+
+    def test_palette_preview(self):
+        status, body = self.get(
+            "/api/palette?kind=goods&file=goods_stone.pcx&color=%23228844&strength=0.9"
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(len(data["original"]), 256)
+        self.assertEqual(len(data["recolored"]), 256)
 
 
 @unittest.skipUnless(

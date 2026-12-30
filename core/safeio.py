@@ -86,16 +86,34 @@ def make_text_diff(old_text: str, new_text: str, label: str = "plik") -> str:
 
 @dataclass
 class Change:
-    """Plan zmiany jednego pliku: `old_bytes` -> `new_bytes`."""
+    """Plan zmiany jednego pliku: `old_bytes` -> `new_bytes` (lub nowy plik)."""
 
     path: Path
     old_bytes: bytes
     new_bytes: bytes
     diff_old_text: str | None = None
     diff_new_text: str | None = None
+    is_new: bool = False
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
+
+    @classmethod
+    def new_file(
+        cls,
+        path: str | Path,
+        new_bytes: bytes,
+        *,
+        diff_new_text: str | None = None,
+    ) -> "Change":
+        return cls(
+            Path(path),
+            b"",
+            bytes(new_bytes),
+            diff_old_text="" if diff_new_text is not None else None,
+            diff_new_text=diff_new_text,
+            is_new=True,
+        )
 
     @classmethod
     def from_new_bytes(cls, path: str | Path, new_bytes: bytes) -> "Change":
@@ -112,7 +130,7 @@ class Change:
 
     @property
     def noop(self) -> bool:
-        return self.old_bytes == self.new_bytes
+        return (not self.is_new) and self.old_bytes == self.new_bytes
 
     def diff(self, label: str | None = None, *, encoding: str = "cp1250") -> str:
         if self.diff_old_text is not None or self.diff_new_text is not None:
@@ -120,6 +138,12 @@ class Change:
                 self.diff_old_text or "",
                 self.diff_new_text or "",
                 label or self.path.name,
+            )
+        if self.is_new and (b"\x00" in self.new_bytes or not self.new_bytes):
+            return (
+                f"--- /dev/null\n"
+                f"+++ b/{label or self.path.name} (nowy binarny, {len(self.new_bytes)} B, "
+                f"SHA256 {sha256_hex(self.new_bytes)[:16]}...)"
             )
         return make_diff(
             self.old_bytes,
@@ -129,14 +153,17 @@ class Change:
         )
 
     def metadata(self, rel_path: str) -> dict:
-        return {
+        meta = {
             "path": str(self.path),
             "rel_path": rel_path,
-            "old_size": len(self.old_bytes),
+            "old_size": 0 if self.is_new else len(self.old_bytes),
             "new_size": len(self.new_bytes),
-            "old_sha256": sha256_hex(self.old_bytes),
+            "old_sha256": None if self.is_new else sha256_hex(self.old_bytes),
             "new_sha256": sha256_hex(self.new_bytes),
         }
+        if self.is_new:
+            meta["is_new"] = True
+        return meta
 
 
 def _replace_file(src: Path, dst: Path) -> None:
@@ -235,15 +262,19 @@ def apply_changes(
         if path in seen_paths:
             raise SafeIOError(f"ten sam plik wystepuje dwa razy w transakcji: {path}")
         seen_paths.add(path)
-        if not path.is_file():
-            raise FileNotFoundError(f"brak pliku do edycji: {path}")
-        current = path.read_bytes()
-        if current != change.old_bytes:
-            raise ConflictError(
-                f"plik zmienil sie od czasu wczytania: {path} "
-                f"(na dysku {len(current)} B / {sha256_hex(current)[:12]}, "
-                f"oczekiwano {len(change.old_bytes)} B / {sha256_hex(change.old_bytes)[:12]})"
-            )
+        if change.is_new:
+            if path.exists():
+                raise ConflictError(f"nowy plik juz istnieje na dysku: {path}")
+        else:
+            if not path.is_file():
+                raise FileNotFoundError(f"brak pliku do edycji: {path}")
+            current = path.read_bytes()
+            if current != change.old_bytes:
+                raise ConflictError(
+                    f"plik zmienil sie od czasu wczytania: {path} "
+                    f"(na dysku {len(current)} B / {sha256_hex(current)[:12]}, "
+                    f"oczekiwano {len(change.old_bytes)} B / {sha256_hex(change.old_bytes)[:12]})"
+                )
         rel = _rel_path(path, base)
         if rel in seen_rels:
             # dwa pliki o tej samej nazwie bazowej przy braku base_dir
@@ -289,9 +320,10 @@ def apply_changes(
     backup_entries = []
     try:
         for change, path, rel in changed:
-            dest = backup_path / "files" / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(change.old_bytes)
+            if not change.is_new:
+                dest = backup_path / "files" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(change.old_bytes)
             meta = change.metadata(rel)
             backup_entries.append(meta)
         manifest = {
@@ -312,6 +344,8 @@ def apply_changes(
     staged: list[tuple[Change, Path, Path]] = []
     try:
         for change, path, rel in changed:
+            if change.is_new:
+                path.parent.mkdir(parents=True, exist_ok=True)
             tmp = _stage_file(path.parent, change.new_bytes, path.name)
             staged.append((change, path, tmp))
     except Exception as exc:
@@ -323,11 +357,11 @@ def apply_changes(
         raise WriteError(f"nie udalo sie przygotowac plikow tymczasowych: {exc}") from exc
 
     # 3. atomowe podmiany z rollbackiem w razie bledu
-    replaced: list[tuple[Path, bytes]] = []
+    replaced: list[tuple[Path, bytes, bool]] = []
     try:
         for change, path, tmp in staged:
             _replace_file(tmp, path)
-            replaced.append((path, change.old_bytes))
+            replaced.append((path, change.old_bytes, change.is_new))
     except Exception as exc:
         for _, _, tmp in staged:
             if tmp.exists():
@@ -336,9 +370,13 @@ def apply_changes(
                 except OSError:
                     pass
         rollback_errors: list[str] = []
-        for path, old_bytes in reversed(replaced):
+        for path, old_bytes, was_new in reversed(replaced):
             try:
-                _atomic_write_no_backup(path, old_bytes)
+                if was_new:
+                    if path.exists():
+                        path.unlink()
+                else:
+                    _atomic_write_no_backup(path, old_bytes)
             except Exception as rb_exc:  # pragma: no cover - awaryjne
                 rollback_errors.append(f"{path}: {rb_exc}")
         if rollback_errors:

@@ -26,6 +26,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cif import CifEditor, decode_cif_bytes
+from .graphics import (
+    GOODS_PAL_DIR_REL,
+    LANDSCAPES_CIF_REL,
+    PALETTES_CIF_REL,
+    RANDOMPALETTE_CIF_REL,
+    GraphicsError,
+    append_landscape_pile,
+    append_landscape_type,
+    append_palette_cif_entry,
+    append_randompalette_good,
+    find_palette_entry,
+    find_randompalette_entry,
+    parse_hex_color,
+    recolor_pcx_bytes,
+    resolve_pcx_path,
+    sanitize_slug,
+    validate_pcx_bytes,
+)
 from .inifile import IniError, IniFile, Section
 from .safeio import Change, apply_changes
 
@@ -77,6 +95,24 @@ class ModdedGoodRegistrySpec:
 
 
 @dataclass
+class CustomGoodGraphicSpec:
+    """Opcjonalna nowa paleta `.pcx` (+ opcjonalna sterta i `landscapetype`)."""
+
+    mode: str = "recolor"  # "recolor" albo "upload"
+    palette_name: str = ""  # np. "goods_resin"
+    human_palette_name: str = ""  # np. "good_resin"
+    carry_color: str = "colors grey"
+    source_pcx: str = "goods_stone.pcx"
+    hex_color: str = "#6b7280"
+    strength: float = 0.85
+    brightness: float = 1.0
+    pcx_bytes: bytes | None = None
+    create_landscape: bool = False
+    pile_template: str = "stone pile 01"
+    pile_editname: str = ""
+
+
+@dataclass
 class CreateGoodRequest:
     good_id: int
     source_id: int
@@ -95,6 +131,7 @@ class CreateGoodRequest:
     register_landscape_map: bool = False
     replace_name: bool = False
     registry: ModdedGoodRegistrySpec | None = None
+    custom_graphic: CustomGoodGraphicSpec | None = None
     allow_duplicate_source: bool = False
 
 
@@ -355,6 +392,63 @@ def plan_create_good(
     pl_name = _clean_quoted(pl_raw, "display_name_pl", errors)
     palette = _clean_quoted(req.palette, "palette", errors, required=False)
 
+    # Opcjonalna nowa grafika/paleta dobra (.pcx + palettes.cif + randompalette.cif)
+    cg = req.custom_graphic
+    cg_slug = sanitize_slug(engine_name, f"good_{req.good_id}")
+    cg_pal_name = ""
+    cg_human_name = ""
+    cg_pcx_path: Path | None = None
+    cg_pcx_bytes: bytes | None = None
+    cg_pal_editor: CifEditor | None = None
+    cg_rp_editor: CifEditor | None = None
+    cg_lt_editor: CifEditor | None = None
+    cg_ls_editor: CifEditor | None = None
+    cg_pile_editname = ""
+    cg_debug_rgb = (120, 120, 120)
+    if cg is not None:
+        cg_pal_name = sanitize_slug(cg.palette_name or f"goods_{cg_slug}", f"goods_{cg_slug}")
+        cg_human_name = cg.human_palette_name.strip() or f"good_{cg_slug}"
+        _clean_quoted(cg_human_name, "custom_graphic.human_palette_name", errors)
+        _clean_quoted(cg.carry_color, "custom_graphic.carry_color", errors)
+        cg_pcx_path = game / GOODS_PAL_DIR_REL / f"{cg_pal_name}.pcx"
+        if cg_pcx_path.exists():
+            errors.append(f"plik palety juz istnieje: {cg_pcx_path.name}")
+        try:
+            if cg.mode == "upload":
+                if not cg.pcx_bytes:
+                    errors.append("brak przeslanych bajtow pliku PCX dla dobra")
+                else:
+                    cg_pcx_bytes = validate_pcx_bytes(cg.pcx_bytes)
+            elif cg.mode == "recolor":
+                src_pcx = resolve_pcx_path(game, "goods", cg.source_pcx)
+                cg_debug_rgb = parse_hex_color(cg.hex_color)
+                cg_pcx_bytes = recolor_pcx_bytes(
+                    src_pcx.read_bytes(),
+                    cg.hex_color,
+                    strength=cg.strength,
+                    brightness=cg.brightness,
+                )
+            else:
+                errors.append(f"nieznany tryb custom_graphic.mode: {cg.mode!r}")
+        except (GraphicsError, FileNotFoundError) as exc:
+            errors.append(str(exc))
+        palette = cg_human_name
+
+        pal_cif = game / PALETTES_CIF_REL
+        rp_cif = game / RANDOMPALETTE_CIF_REL
+        if not pal_cif.is_file():
+            errors.append(f"brak pliku: {pal_cif}")
+        else:
+            cg_pal_editor = CifEditor(game, pal_cif, cif2txt=cif2txt)
+            if find_palette_entry(cg_pal_editor.ini, cg_pal_name) is not None:
+                errors.append(f"paleta '{cg_pal_name}' juz istnieje w palettes.cif")
+        if not rp_cif.is_file():
+            errors.append(f"brak pliku: {rp_cif}")
+        else:
+            cg_rp_editor = CifEditor(game, rp_cif, cif2txt=cif2txt)
+            if find_randompalette_entry(cg_rp_editor.ini, cg_human_name) is not None:
+                errors.append(f"RandomPalette '{cg_human_name}' juz istnieje w randompalette.cif")
+
     # Wczytaj goodtypes.ini
     goodtypes_path = game / GOODTYPES_REL
     if not goodtypes_path.is_file():
@@ -397,11 +491,45 @@ def plan_create_good(
         )
     if effective_lt >= 2:
         lt_map = list_landscape_types(game, cif2txt=cif2txt)
-        if lt_map and effective_lt not in lt_map:
+        if cg is not None and cg.create_landscape:
+            lt_cif = game / LANDSCAPETYPES_REL
+            ls_cif = game / LANDSCAPES_CIF_REL
+            cg_pile_editname = (cg.pile_editname or f"{cg_slug} pile 01").strip()
+            _clean_quoted(cg_pile_editname, "custom_graphic.pile_editname", errors)
+            if effective_lt in lt_map:
+                errors.append(
+                    f"landscapetype={effective_lt} juz istnieje w landscapetypes.cif "
+                    f"('{lt_map[effective_lt]}') — wybierz wolny typ"
+                )
+            elif not lt_cif.is_file() or not ls_cif.is_file():
+                errors.append("brak landscapetypes.cif lub landscapes.cif do utworzenia sterty")
+            else:
+                cg_lt_editor = CifEditor(game, lt_cif, cif2txt=cif2txt)
+                cg_ls_editor = CifEditor(game, ls_cif, cif2txt=cif2txt)
+                try:
+                    append_landscape_type(
+                        cg_lt_editor,
+                        effective_lt,
+                        engine_name or f"good_{req.good_id}",
+                        req.good_id,
+                        debugcolor=cg_debug_rgb,
+                    )
+                    append_landscape_pile(
+                        cg_ls_editor,
+                        cg.pile_template,
+                        cg_pile_editname,
+                        effective_lt,
+                        cg_pal_name,
+                    )
+                except GraphicsError as exc:
+                    errors.append(str(exc))
+        elif lt_map and effective_lt not in lt_map:
             warnings.append(
                 f"landscapetype={effective_lt} nie istnieje jeszcze w landscapetypes.cif "
                 "— dodaj go przed uzyciem w grze."
             )
+    elif cg is not None and cg.create_landscape:
+        errors.append("utworzenie sterty wymaga landscapetype >= 2")
 
     if req.category is not None:
         if req.category == 0:
@@ -440,11 +568,12 @@ def plan_create_good(
         if not gg_path.is_file():
             errors.append(f"brak pliku grafiki dobr: {gg_path}")
         else:
-            known_palettes = list_good_palettes(game, cif2txt=cif2txt)
-            if known_palettes and palette not in known_palettes:
-                warnings.append(
-                    f"paleta '{palette}' nie zostala znaleziona w randompalette.cif (good_*)"
-                )
+            if cg is None:
+                known_palettes = list_good_palettes(game, cif2txt=cif2txt)
+                if known_palettes and palette not in known_palettes:
+                    warnings.append(
+                        f"paleta '{palette}' nie zostala znaleziona w randompalette.cif (good_*)"
+                    )
             gg_editor = CifEditor(game, gg_path, cif2txt=cif2txt)
             for sec in gg_editor.ini.sections("goodgraphics"):
                 lg = gg_editor.ini.find_entry(sec, "logicgood")
@@ -623,6 +752,21 @@ def plan_create_good(
         lgm_ini.insert_lines(insert_at, [f"{effective_lt} = {req.good_id}"])
         changes.append(Change.from_ini(lgm_ini, lgm_path))
 
+    # 7. Nowa paleta PCX + palettes.cif + randompalette.cif + sterta (opcjonalnie)
+    if cg is not None and cg_pcx_path is not None and cg_pcx_bytes is not None:
+        rel_pcx = (GOODS_PAL_DIR_REL / cg_pcx_path.name).as_posix()
+        changes.append(Change.new_file(cg_pcx_path, cg_pcx_bytes))
+        if cg_pal_editor is not None:
+            append_palette_cif_entry(cg_pal_editor, cg_pal_name, rel_pcx)
+            changes.append(cg_pal_editor.make_change())
+        if cg_rp_editor is not None:
+            append_randompalette_good(cg_rp_editor, cg_human_name, cg.carry_color.strip())
+            changes.append(cg_rp_editor.make_change())
+        if cg_lt_editor is not None:
+            changes.append(cg_lt_editor.make_change())
+        if cg_ls_editor is not None:
+            changes.append(cg_ls_editor.make_change())
+
     summary = {
         "good_id": req.good_id,
         "source_id": req.source_id,
@@ -631,6 +775,8 @@ def plan_create_good(
         "display_name_pl": pl_name,
         "landscapetype": effective_lt,
         "palette": palette or None,
+        "custom_palette_name": cg_pal_name or None,
+        "pile_editname": cg_pile_editname or None,
         "category": req.category,
         "registered_in_cnmx": cnmx_ini is not None,
         "files": [str(c.path.relative_to(game)) for c in changes],
