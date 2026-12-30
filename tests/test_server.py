@@ -90,6 +90,19 @@ class ServerSmokeTest(unittest.TestCase):
         self.assertEqual(len(data["logicmaintypes"]), 7)
         self.assertEqual(len(data["categories"]), 6)
         self.assertTrue(any(h["id"] == 57 and h["single_level_gfx"] for h in data["houses"]))
+        tmpl = data.get("templates", {})
+        self.assertEqual(len(tmpl.get("piles", [])), 5)
+        self.assertTrue(any(h["house_id"] == 57 for h in tmpl.get("houses", [])))
+
+    def test_template_png_endpoints(self):
+        status, body = self.get(
+            "/api/template/frame.png?file=ls_goods.bmd&index=15&palette=goods_stone"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b"\x89PNG"))
+        status, body = self.get("/api/template/house.png?id=57")
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b"\x89PNG"))
 
     def test_palette_preview(self):
         status, body = self.get(

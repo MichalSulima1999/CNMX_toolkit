@@ -44,7 +44,7 @@ from core.graphics import (  # noqa: E402
     extract_pcx_palette,
     list_house_palette_names,
     list_pcx_files,
-    list_pile_templates,
+    list_pile_templates as list_landscape_pile_templates,
     list_randompalette_patch_colors,
     recolor_pcx_bytes,
     resolve_pcx_path,
@@ -59,6 +59,12 @@ from core.inventory import VERSION, build_report, build_table_detail  # noqa: E4
 from core.names import load_names  # noqa: E402
 from core.safeio import ConflictError, SafeIOError  # noqa: E402
 from core.tables import TABLES  # noqa: E402
+from core.templates import (  # noqa: E402
+    house_template_spec,
+    list_pile_templates as list_png_pile_templates,
+    render_frame_png,
+    render_house_template_png,
+)
 
 CONFIG_PATH = REPO_ROOT / "config.json"
 
@@ -371,8 +377,32 @@ class AppState:
             reg_rows = list_modded_goods_registry(self.game_dir)
             free_goods = report["tables"]["goods"].get("free_ids", [])
             free_houses = report["tables"]["houses"].get("free_ids", [])
+            house_templates = []
+            for row in houses_detail["rows"]:
+                hid = row["id"]
+                if hid is None or hid not in single_gfx:
+                    continue
+                try:
+                    spec = house_template_spec(self.game_dir, hid)
+                except (FileNotFoundError, ValueError):
+                    continue
+                house_templates.append(
+                    {
+                        "house_id": hid,
+                        "name": row["name"] or spec["edit_name"],
+                        "file": spec["file"],
+                        "frame": spec["frame"],
+                        "palette": spec["palette"],
+                        "url": spec["url"],
+                        "filename": f"szablon_budynek_{hid}.png",
+                    }
+                )
             return {
                 "backup_root": str(self.backup_root),
+                "templates": {
+                    "piles": list_png_pile_templates(self.game_dir),
+                    "houses": house_templates,
+                },
                 "goods": [
                     {
                         "id": row["id"],
@@ -411,7 +441,7 @@ class AppState:
                 "house_pcx_files": list_pcx_files(self.game_dir, "houses"),
                 "house_palettes": list_house_palette_names(self.game_dir),
                 "carry_colors": list_randompalette_patch_colors(self.game_dir),
-                "pile_templates": list_pile_templates(self.game_dir),
+                "pile_templates": list_landscape_pile_templates(self.game_dir),
                 "logicmaintypes": LOGIC_MAIN_TYPES,
                 "categories": GOOD_CATEGORIES,
                 "landscape_types": [
@@ -547,6 +577,26 @@ class Handler(BaseHTTPRequestHandler):
                         kind, filename, color=color, strength=strength, brightness=brightness
                     ),
                 )
+            elif path == "/api/template/frame.png":
+                query = parse_qs(parts.query)
+                filename = (query.get("file") or [""])[0]
+                index_raw = (query.get("index") or ["0"])[0]
+                palette = (query.get("palette") or [None])[0]
+                try:
+                    index = int(index_raw)
+                except ValueError as exc:
+                    raise ValidationError([f"niepoprawny indeks klatki: {index_raw!r}"]) from exc
+                png = render_frame_png(self.state.game_dir, filename, index, palette or None)
+                self._send(200, png, "image/png")
+            elif path == "/api/template/house.png":
+                query = parse_qs(parts.query)
+                id_raw = (query.get("id") or [""])[0]
+                try:
+                    house_id = int(id_raw)
+                except ValueError as exc:
+                    raise ValidationError([f"niepoprawny id budynku: {id_raw!r}"]) from exc
+                png = render_house_template_png(self.state.game_dir, house_id)
+                self._send(200, png, "image/png")
             elif path == "/api/table":
                 query = parse_qs(parts.query)
                 name = (query.get("name") or [""])[0]

@@ -69,6 +69,11 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
   nowy `.pcx`, nowa biblioteka `Data/engine2d/bin/bobs/ls_goods_<nazwa>.bmd` (klatki typu 4,
   piksel 2 B `[indeks, 0xFF]`, RLE) + cień `_s.bmd` (typ 2), a w `landscapes.cif` wpis
   `GfxBobLibs`, `GfxFrames` i `GfxPalette` wskazują nowe pliki.
+* **Szablony PNG** (`core/templates.py`): eksport istniejących sprite'ów gry jako wzorów
+  do przerysowania — 5 rozmiarów sterty kamienia (klatki 15–19 `ls_goods.bmd`, paleta
+  `goods_stone`) oraz wybrany budynek (klatka `GfxBobId` + paleta `GfxPalette` z jego
+  `[GfxHouse]`, np. `Chata smolarza` → 239×211 PNG). Przyciski pobierania w obu kreatorach;
+  endpointy `GET /api/template/frame.png?file=&index=&palette=` i `GET /api/template/house.png?id=`.
 * Opcjonalnie dopisuje `[modded_good]` w `CN.PLMOD/types/cnmx_goods.ini` (limit 32),
   kategorię `1..6` w `CN.PLMOD/types/goodcategories.ini` (kategoria `0` zabroniona)
   oraz mapowanie `<landscapetype> = <id>` w `CN.PLMOD/types/landscape_good_map.ini`.
@@ -121,9 +126,9 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
 python -m unittest discover -s tests -v
 ```
 
-63 testy: inwentarz, serwer (smoke + podgląd palet + endpointy kreatorów na kopiach),
+68 testów: inwentarz, serwer (smoke + podgląd palet + endpointy kreatorów/szablonów na kopiach),
 `test_inifile.py`, `test_cif.py`, `test_safeio.py`, `test_goods.py`,
-`test_houses.py`, `test_graphics.py`, `test_bmd.py`, `test_sprite.py`.
+`test_houses.py`, `test_graphics.py`, `test_bmd.py`, `test_sprite.py`, `test_templates.py`.
 **Testy nigdy nie modyfikują prawdziwych danych gry** — wszystkie
 edycje wykonywane są na kopiach w katalogu tymczasowym.
 
@@ -132,7 +137,8 @@ edycje wykonywane są na kopiach w katalogu tymczasowym.
 ```
 core/    parsowanie INI/CIF, tabele, nazwy, limity, inwentarz,
          inifile.py, cif.py, safeio.py, graphics.py, goods.py, houses.py,
-         bmd.py (dekoder/koder bibliotek sprite'ow .bmd), sprite.py (PNG -> paleta + .bmd)
+         bmd.py (dekoder/koder bibliotek sprite'ow .bmd), sprite.py (PNG -> paleta + .bmd),
+         templates.py (eksport szablonow PNG z istniejacych sprite'ow)
 server/  lokalny serwer HTTP + API JSON (inwentarz + preview/apply kreatorów)
 web/     interfejs (HTML/CSS/JS, bez zależności zewnętrznych)
 tests/   testy read-only na grze + testy I/O/kreatorów/API na kopiach

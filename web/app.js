@@ -672,9 +672,46 @@ function populateCreatorOptions() {
     { preferred: "haus01.pcx" },
   );
 
+  populateTemplates(opts.templates || {});
+
   syncGoodGfxUI();
   syncGoodLtUI();
   syncHouseGfxUI();
+}
+
+function populateTemplates(templates) {
+  const goodBox = $("goodTemplateLinks");
+  goodBox.replaceChildren();
+  for (const p of templates.piles || []) {
+    const a = el("a", "btn btn-sm", p.label);
+    a.href = p.url;
+    a.download = p.filename || "szablon.png";
+    goodBox.append(a);
+  }
+  if (!(templates.piles || []).length) {
+    goodBox.append(el("span", "muted small", "Brak szablonów stert (brak ls_goods.bmd)."));
+  }
+
+  const sel = $("houseTemplateSelect");
+  const items = (templates.houses || []).map((h) => ({
+    value: String(h.house_id),
+    label: `${h.house_id}: ${h.name}`,
+  }));
+  fillSelectWithOptions(sel, items, { preferred: 57 });
+  const syncLink = () => {
+    const cur = (templates.houses || []).find((h) => String(h.house_id) === sel.value);
+    const link = $("houseTemplateLink");
+    if (cur) {
+      link.href = cur.url;
+      link.download = cur.filename || "szablon_budynek.png";
+      link.classList.remove("disabled");
+    } else {
+      link.href = "#";
+      link.classList.add("disabled");
+    }
+  };
+  sel.onchange = syncLink;
+  syncLink();
 }
 
 async function ensureOptions() {

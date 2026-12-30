@@ -315,8 +315,8 @@ def decode_frame(bmd: BmdFile, frame_index: int) -> list[DecodedRow | None]:
 # PNG (zapis/odczyt, tylko stdlib)
 # ---------------------------------------------------------------------------
 
-def write_png(path: str | Path, rgba: list[list[tuple[int, int, int, int] | None]]) -> None:
-    """Zapisuje bitmapę RGBA (None = przezroczysty) jako PNG truecolor+alpha."""
+def encode_png(rgba: list[list[tuple[int, int, int, int] | None]]) -> bytes:
+    """Koduje bitmapę RGBA (None = przezroczysty) do bajtow PNG."""
     height = len(rgba)
     width = len(rgba[0]) if height else 0
     raw = bytearray()
@@ -337,13 +337,17 @@ def write_png(path: str | Path, rgba: list[list[tuple[int, int, int, int] | None
         )
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    data = (
+    return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", ihdr)
         + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
         + chunk(b"IEND", b"")
     )
-    Path(path).write_bytes(data)
+
+
+def write_png(path: str | Path, rgba: list[list[tuple[int, int, int, int] | None]]) -> None:
+    """Zapisuje bitmapę RGBA (None = przezroczysty) jako PNG truecolor+alpha."""
+    Path(path).write_bytes(encode_png(rgba))
 
 
 def _paeth(a: int, b: int, c: int) -> int:
