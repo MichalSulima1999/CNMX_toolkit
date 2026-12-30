@@ -40,14 +40,16 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(self.goods["effective_limit"], 127)
         self.assertGreaterEqual(self.goods["unique_ids"], 60)
 
-    def test_coal_and_tar_exist(self):
+    def test_coal_exists_and_withdrawn_test_goods_absent(self):
         ids = {
             row["id"]
             for row in build_table_detail(GAME_DIR, "goods", LANG, CACHE_DIR)["rows"]
             if row["id"] is not None
         }
         self.assertIn(66, ids)
-        self.assertIn(67, ids)
+        # S2-4 (30.12.2026): dane testowe 67..70 (m.in. tar) wycofane z moda.
+        for withdrawn in (67, 68, 69, 70):
+            self.assertNotIn(withdrawn, ids)
 
     def test_known_duplicates(self):
         duplicates = set(self.goods["duplicates"])
@@ -58,20 +60,27 @@ class InventoryTest(unittest.TestCase):
         detail = build_table_detail(GAME_DIR, "goods", LANG, CACHE_DIR)
         names = {row["id"]: row["name"] for row in detail["rows"]}
         self.assertEqual(names.get(66), "Węgiel")
-        self.assertEqual(names.get(67), "Smoła")
+        # goods.ini po Fazie 0 ma nazwy tylko 0..66 (brak placeholderów 67..126).
+        self.assertIsNone(names.get(67))
+        self.assertEqual(self.goods["names"]["missing"], [])
 
     def test_free_ids_include_gaps(self):
         free = set(self.goods["free_ids"])
         self.assertIn(50, free)
         self.assertIn(51, free)
+        # ID 67..70 wolne po wycofaniu danych testowych S2-4.
+        for withdrawn in (67, 68, 69, 70):
+            self.assertIn(withdrawn, free)
 
-    def test_tar_has_no_graphic(self):
-        self.assertIn(67, self.goods["graphics"]["missing"])
+    def test_coal_has_graphic(self):
+        self.assertNotIn(66, self.goods["graphics"]["missing"])
 
-    def test_houses_reference_coal_and_tar(self):
+    def test_houses_reference_coal(self):
         refs = self.report["crossrefs"]
         self.assertIn(66, refs["house_stock_goods"])
-        self.assertIn(67, refs["house_stock_goods"])
+        self.assertIn(66, refs["house_production_goods"])
+        self.assertNotIn(67, refs["house_stock_goods"])
+        self.assertNotIn(67, refs["house_production_goods"])
 
     def test_detail_rows_match_records(self):
         detail = build_table_detail(GAME_DIR, "goods", LANG, CACHE_DIR)
