@@ -46,6 +46,11 @@ from .graphics import (
 )
 from .inifile import IniError, IniFile, Section
 from .safeio import Change, apply_changes
+from .sprite import (
+    SpriteError,
+    build_sprite_assets,
+    palette_to_pcx,
+)
 
 GOOD_ID_MIN = 1
 GOOD_ID_MAX = 126  # 0x7E; 0x7F = 127 jest wylacznie gorna granica
@@ -55,6 +60,7 @@ MAX_MODDED_GOODS = 32  # cnmod_hook/src/main.cpp
 
 GOODTYPES_REL = Path("Data") / "logic" / "goodtypes.ini"
 GOODGRAPHICS_REL = Path("Data") / "engine2d" / "inis" / "goods" / "goodgraphics.cif"
+BOBS_DIR_REL = Path("Data") / "engine2d" / "bin" / "bobs"
 GOODCATEGORIES_REL = Path("CN.PLMOD") / "types" / "goodcategories.ini"
 CNMX_GOODS_REL = Path("CN.PLMOD") / "types" / "cnmx_goods.ini"
 LANDSCAPE_GOOD_MAP_REL = Path("CN.PLMOD") / "types" / "landscape_good_map.ini"
@@ -96,9 +102,14 @@ class ModdedGoodRegistrySpec:
 
 @dataclass
 class CustomGoodGraphicSpec:
-    """Opcjonalna nowa paleta `.pcx` (+ opcjonalna sterta i `landscapetype`)."""
+    """Opcjonalna nowa grafika dobra: paleta `.pcx` (+ sterta i `landscapetype`).
 
-    mode: str = "recolor"  # "recolor" albo "upload"
+    Tryby: "recolor" (barwienie bazowego .pcx), "upload" (wlasny .pcx),
+    "sprite" (wlasne obrazki PNG klatek sterty 1..5 -> nowa biblioteka .bmd
+    + paleta wykwantyzowana z PNG).
+    """
+
+    mode: str = "recolor"  # "recolor" | "upload" | "sprite"
     palette_name: str = ""  # np. "goods_resin"
     human_palette_name: str = ""  # np. "good_resin"
     carry_color: str = "colors grey"
@@ -107,6 +118,7 @@ class CustomGoodGraphicSpec:
     strength: float = 0.85
     brightness: float = 1.0
     pcx_bytes: bytes | None = None
+    sprite_pngs: list[bytes] | None = None  # tryb "sprite": 1..5 PNG (valency 1..5)
     create_landscape: bool = False
     pile_template: str = "stone pile 01"
     pile_editname: str = ""
@@ -405,6 +417,13 @@ def plan_create_good(
     cg_ls_editor: CifEditor | None = None
     cg_pile_editname = ""
     cg_debug_rgb = (120, 120, 120)
+    cg_bmd_path: Path | None = None
+    cg_shadow_path: Path | None = None
+    cg_bmd_bytes: bytes | None = None
+    cg_shadow_bytes: bytes | None = None
+    cg_bob_libs: tuple[str, str] | None = None
+    cg_frames_map: list[tuple[int, int]] | None = None
+    cg_sprite_info: dict | None = None
     if cg is not None:
         cg_pal_name = sanitize_slug(cg.palette_name or f"goods_{cg_slug}", f"goods_{cg_slug}")
         cg_human_name = cg.human_palette_name.strip() or f"good_{cg_slug}"
@@ -428,9 +447,46 @@ def plan_create_good(
                     strength=cg.strength,
                     brightness=cg.brightness,
                 )
+            elif cg.mode == "sprite":
+                pngs = cg.sprite_pngs or []
+                if not (1 <= len(pngs) <= 5):
+                    errors.append("tryb sprite wymaga od 1 do 5 obrazkow PNG (sterty 1..5)")
+                    raise SpriteError("brak/zla liczba klatek PNG")
+                if not cg.create_landscape:
+                    errors.append(
+                        "tryb sprite wymaga utworzenia sterty (create_landscape) — "
+                        "inaczej nowa biblioteka .bmd nie zostanie podpieta"
+                    )
+                template_pcx = resolve_pcx_path(game, "goods", cg.source_pcx).read_bytes()
+                assets = build_sprite_assets(pngs, template_pcx=template_pcx)
+                cg_pcx_bytes = palette_to_pcx(template_pcx, assets.palette)
+                bobs_dir = game / BOBS_DIR_REL
+                cg_bmd_path = bobs_dir / f"ls_goods_{cg_slug}.bmd"
+                cg_shadow_path = bobs_dir / f"ls_goods_{cg_slug}_s.bmd"
+                if cg_bmd_path.exists():
+                    errors.append(f"biblioteka sprite'ow juz istnieje: {cg_bmd_path.name}")
+                if cg_shadow_path.exists():
+                    errors.append(f"biblioteka cieni juz istnieje: {cg_shadow_path.name}")
+                cg_bmd_bytes = assets.bmd_bytes
+                cg_shadow_bytes = assets.shadow_bmd_bytes
+                cg_bob_libs = (
+                    f"data\\engine2d\\bin\\bobs\\ls_goods_{cg_slug}.bmd",
+                    f"data\\engine2d\\bin\\bobs\\ls_goods_{cg_slug}_s.bmd",
+                )
+                cg_frames_map = [
+                    (val, min(val - 1, assets.frame_count - 1)) for val in range(1, 6)
+                ]
+                cg_sprite_info = {
+                    "frame_count": assets.frame_count,
+                    "palette_colors": sum(
+                        1 for c in assets.palette[1:] if c != (0, 0, 0)
+                    ),
+                    "bmd_file": f"ls_goods_{cg_slug}.bmd",
+                    "shadow_file": f"ls_goods_{cg_slug}_s.bmd",
+                }
             else:
                 errors.append(f"nieznany tryb custom_graphic.mode: {cg.mode!r}")
-        except (GraphicsError, FileNotFoundError) as exc:
+        except (GraphicsError, FileNotFoundError, SpriteError) as exc:
             errors.append(str(exc))
         palette = cg_human_name
 
@@ -520,6 +576,8 @@ def plan_create_good(
                         cg_pile_editname,
                         effective_lt,
                         cg_pal_name,
+                        bob_libs=cg_bob_libs,
+                        frames=cg_frames_map,
                     )
                 except GraphicsError as exc:
                     errors.append(str(exc))
@@ -754,6 +812,10 @@ def plan_create_good(
 
     # 7. Nowa paleta PCX + palettes.cif + randompalette.cif + sterta (opcjonalnie)
     if cg is not None and cg_pcx_path is not None and cg_pcx_bytes is not None:
+        if cg_bmd_path is not None and cg_bmd_bytes is not None:
+            changes.append(Change.new_file(cg_bmd_path, cg_bmd_bytes))
+        if cg_shadow_path is not None and cg_shadow_bytes:
+            changes.append(Change.new_file(cg_shadow_path, cg_shadow_bytes))
         rel_pcx = (GOODS_PAL_DIR_REL / cg_pcx_path.name).as_posix()
         changes.append(Change.new_file(cg_pcx_path, cg_pcx_bytes))
         if cg_pal_editor is not None:
@@ -777,6 +839,7 @@ def plan_create_good(
         "palette": palette or None,
         "custom_palette_name": cg_pal_name or None,
         "pile_editname": cg_pile_editname or None,
+        "sprite": cg_sprite_info,
         "category": req.category,
         "registered_in_cnmx": cnmx_ini is not None,
         "files": [str(c.path.relative_to(game)) for c in changes],

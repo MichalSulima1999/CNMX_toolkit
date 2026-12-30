@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cif import CifEditor
-from .goods import GOODTYPES_REL, ValidationError, _clean_quoted, _parse_int, _strip_quotes
+from .goods import BOBS_DIR_REL, GOODTYPES_REL, ValidationError, _clean_quoted, _parse_int, _strip_quotes
 from .graphics import (
     LANDSCAPES_PAL_DIR_REL,
     PALETTES_CIF_REL,
@@ -34,6 +34,7 @@ from .graphics import (
 )
 from .inifile import IniError, IniFile, Section
 from .safeio import Change, apply_changes
+from .sprite import SpriteError, build_sprite_assets, palette_to_pcx
 
 HOUSE_ID_MIN = 1
 HOUSE_ID_MAX = 126  # 0x7E; 0x7F = 127 to wylacznie gorna granica
@@ -46,16 +47,22 @@ JOBTYPES_REL = Path("Data") / "logic" / "jobtypes.ini"
 
 @dataclass
 class CustomHouseGraphicSpec:
-    """Opcjonalna zmiana palety budynku (`existing` / `recolor` / `upload`)."""
+    """Opcjonalna zmiana palety/grafiki budynku.
+
+    Tryby: "existing" (istniejaca paleta), "recolor" (barwienie .pcx),
+    "upload" (wlasny .pcx), "sprite" (wlasny PNG -> nowa biblioteka .bmd
+    + paleta z PNG; eksperymentalne, wymaga testu w grze).
+    """
 
     mode: str = "existing"
     palette_names: list[str] | None = None  # dla mode="existing"
-    palette_name: str = ""  # dla mode="recolor"/"upload"
+    palette_name: str = ""  # dla mode="recolor"/"upload"/"sprite"
     source_pcx: str = "haus01.pcx"
     hex_color: str = "#8b5e3c"
     strength: float = 0.75
     brightness: float = 1.0
     pcx_bytes: bytes | None = None
+    sprite_pngs: list[bytes] | None = None  # tryb "sprite": 1 PNG budynku
 
 
 @dataclass
@@ -217,16 +224,20 @@ def _clone_gfx_lines(
     new_house_id: int,
     edit_name: str,
     palette_override: list[str] | None = None,
+    bob_libs: tuple[str, str] | None = None,
 ) -> list[str]:
     out: list[str] = []
     replaced_name = False
     replaced_type = False
     replaced_pal = False
+    replaced_libs = False
+    replaced_bobid = False
     pal_line = (
         "GfxPalette " + " ".join(f'"{p}"' for p in palette_override)
         if palette_override
         else None
     )
+    libs_line = f'GfxBobLibs "{bob_libs[0]}" "{bob_libs[1]}"' if bob_libs else None
     for i in range(gfx_sec.start, gfx_sec.end):
         txt = gfx_ini.line_text(i)
         stripped = txt.lstrip()
@@ -241,6 +252,32 @@ def _clone_gfx_lines(
         ):
             out.append(pal_line)
             replaced_pal = True
+        elif libs_line and (
+            stripped.startswith("GfxBobLibs ") or stripped.startswith("GfxBobLibs\t")
+        ):
+            out.append(libs_line)
+            replaced_libs = True
+        elif bob_libs and (
+            stripped.startswith("GfxBobId ") or stripped.startswith("GfxBobId\t")
+        ):
+            out.append("GfxBobId 0 0")
+            replaced_bobid = True
+        elif bob_libs and (
+            stripped.startswith("GfxBobConstructionLayer ")
+            or stripped.startswith("GfxBobConstructionLayer\t")
+        ):
+            parts = stripped.split()
+            if len(parts) >= 7:
+                # <klucz> <poziom> <slot> <klatka> <klatka2/-1> <od%> <do%>
+                out.append(
+                    f"GfxBobConstructionLayer {parts[1]} {parts[2]} 0 -1 {parts[5]} {parts[6]}"
+                )
+            # niepelne wpisy pomijamy
+        elif bob_libs and (
+            stripped.startswith("Gfxdoorbobid ") or stripped.startswith("Gfxdoorbobid\t")
+        ):
+            # animacja drzwi wskazywalaby klatki spoza nowej biblioteki — pomijamy
+            continue
         else:
             out.append(txt)
     # Usun koncowe puste linie z klonowanego bloku (separator dodamy sami)
@@ -252,6 +289,10 @@ def _clone_gfx_lines(
         out.insert(2, f"LogicType 0 {new_house_id}")
     if pal_line and not replaced_pal:
         out.append(pal_line)
+    if libs_line and not replaced_libs:
+        out.append(libs_line)
+    if bob_libs and not replaced_bobid:
+        out.append("GfxBobId 0 0")
     return out
 
 
@@ -405,6 +446,12 @@ def plan_create_house(
     cg_pcx_bytes: bytes | None = None
     cg_pal_editor: CifEditor | None = None
     cg_pal_name = ""
+    cg_bob_libs: tuple[str, str] | None = None
+    cg_bmd_path: Path | None = None
+    cg_shadow_path: Path | None = None
+    cg_bmd_bytes: bytes | None = None
+    cg_shadow_bytes: bytes | None = None
+    cg_sprite_info: dict | None = None
     if cg is not None:
         if cg.mode == "existing":
             names = [p.strip() for p in (cg.palette_names or []) if p and p.strip()]
@@ -414,7 +461,7 @@ def plan_create_house(
                 for nm in names:
                     _clean_quoted(nm, "custom_graphic.palette_names", errors)
                 palette_override = names
-        elif cg.mode in ("recolor", "upload"):
+        elif cg.mode in ("recolor", "upload", "sprite"):
             slug = sanitize_slug(cg.palette_name or debugname or f"house_{req.house_id}", f"house_{req.house_id}")
             if not slug.startswith("haus") and not slug.startswith("house"):
                 slug = f"house_{slug}"
@@ -428,6 +475,39 @@ def plan_create_house(
                         errors.append("brak przeslanych bajtow pliku PCX dla budynku")
                     else:
                         cg_pcx_bytes = validate_pcx_bytes(cg.pcx_bytes)
+                elif cg.mode == "sprite":
+                    pngs = cg.sprite_pngs or []
+                    if len(pngs) != 1:
+                        errors.append("tryb sprite dla budynku wymaga dokladnie 1 obrazka PNG")
+                        raise SpriteError("zla liczba PNG dla budynku")
+                    template_pcx = resolve_pcx_path(game, "houses", cg.source_pcx).read_bytes()
+                    assets = build_sprite_assets(pngs, template_pcx=template_pcx)
+                    cg_pcx_bytes = palette_to_pcx(template_pcx, assets.palette)
+                    base = cg_pal_name[6:] if cg_pal_name.startswith("house_") else cg_pal_name
+                    base = base[4:] if base.startswith("haus") else base
+                    base = base.strip("_") or f"house_{req.house_id}"
+                    cg_bmd_path = game / BOBS_DIR_REL / f"ls_house_{base}.bmd"
+                    cg_shadow_path = game / BOBS_DIR_REL / f"ls_house_{base}_s.bmd"
+                    if cg_bmd_path.exists():
+                        errors.append(f"biblioteka sprite'ow budynku juz istnieje: {cg_bmd_path.name}")
+                    if cg_shadow_path.exists():
+                        errors.append(f"biblioteka cieni budynku juz istnieje: {cg_shadow_path.name}")
+                    cg_bmd_bytes = assets.bmd_bytes
+                    cg_shadow_bytes = assets.shadow_bmd_bytes
+                    cg_bob_libs = (
+                        f"data\\engine2d\\bin\\bobs\\ls_house_{base}.bmd",
+                        f"data\\engine2d\\bin\\bobs\\ls_house_{base}_s.bmd",
+                    )
+                    cg_sprite_info = {
+                        "frame_count": assets.frame_count,
+                        "bmd_file": f"ls_house_{base}.bmd",
+                        "shadow_file": f"ls_house_{base}_s.bmd",
+                    }
+                    warnings.append(
+                        "Tryb sprite budynku jest EKSPERYMENTALNY: warstwy budowy "
+                        "(GfxBobConstructionLayer) wskazuja klatke 0, animacja drzwi "
+                        "zostala usunieta — wymaga testu w grze."
+                    )
                 else:
                     src_pcx = resolve_pcx_path(game, "houses", cg.source_pcx)
                     cg_pcx_bytes = recolor_pcx_bytes(
@@ -436,7 +516,7 @@ def plan_create_house(
                         strength=cg.strength,
                         brightness=cg.brightness,
                     )
-            except (GraphicsError, FileNotFoundError) as exc:
+            except (GraphicsError, FileNotFoundError, SpriteError) as exc:
                 errors.append(str(exc))
             pal_cif = game / PALETTES_CIF_REL
             if not pal_cif.is_file():
@@ -479,14 +559,23 @@ def plan_create_house(
 
     # 3. CN.PLMOD/budynki12/houses/houses.ini
     gfx_lines = _clone_gfx_lines(
-        gfx_ini, gfx_source, req.house_id, edit_name, palette_override=palette_override
+        gfx_ini,
+        gfx_source,
+        req.house_id,
+        edit_name,
+        palette_override=palette_override,
+        bob_libs=cg_bob_libs,
     )
     if len(gfx_ini) > 0 and gfx_ini.line_text(len(gfx_ini) - 1).strip():
         gfx_ini.append_lines([""])
     gfx_ini.append_lines(gfx_lines)
     changes.append(Change.from_ini(gfx_ini, gfx_path))
 
-    # 4. Nowa paleta PCX + palettes.cif (opcjonalnie)
+    # 4. Nowa paleta PCX + palettes.cif + biblioteki .bmd (opcjonalnie)
+    if cg_bmd_path is not None and cg_bmd_bytes is not None:
+        changes.append(Change.new_file(cg_bmd_path, cg_bmd_bytes))
+        if cg_shadow_path is not None and cg_shadow_bytes:
+            changes.append(Change.new_file(cg_shadow_path, cg_shadow_bytes))
     if cg_pcx_path is not None and cg_pcx_bytes is not None:
         rel_pcx = (LANDSCAPES_PAL_DIR_REL / cg_pcx_path.name).as_posix()
         changes.append(Change.new_file(cg_pcx_path, cg_pcx_bytes))
@@ -513,6 +602,7 @@ def plan_create_house(
         "edit_name": edit_name,
         "palette_override": palette_override,
         "custom_palette_name": cg_pal_name or None,
+        "sprite": cg_sprite_info,
         "files": [str(c.path.relative_to(game)) for c in changes],
     }
     return HousePlan(changes=changes, warnings=warnings, summary=summary)

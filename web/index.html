@@ -132,6 +132,7 @@
                 <option value="existing">Użyj istniejącej palety noszenia</option>
                 <option value="recolor">Utwórz nową paletę kolorów (.pcx)</option>
                 <option value="upload">Wgraj własny plik .pcx (256 kolorów)</option>
+                <option value="sprite">Własny obrazek PNG (nowa biblioteka .bmd — sterta)</option>
                 <option value="none">Bez własnej palety</option>
               </select>
             </label>
@@ -196,6 +197,18 @@
                 <input type="file" id="goodPcxUpload" accept=".pcx">
               </label>
               <p class="muted small" id="goodPcxUploadInfo">Nie wybrano pliku.</p>
+            </div>
+
+            <div id="goodSpriteControls" class="inner" hidden>
+              <label>
+                <span>Obrazki sterty PNG (1–5 plików: sterta 1..5; tło przezroczyste)</span>
+                <input type="file" id="goodSpriteFiles" accept="image/png" multiple>
+              </label>
+              <p class="muted small" id="goodSpriteInfo">
+                Paleta kolorów zostanie wykwantyzowana z PNG (maks. 255 kolorów + przezroczystość),
+                a biblioteka <code>ls_goods_&lt;nazwa&gt;.bmd</code> (+ cień) zostanie utworzona.
+                Tryb automatycznie tworzy nowy typ krajobrazu i stertę.
+              </p>
             </div>
             <p class="muted small">
               Silnik Cultures koloruje modele <code>.bmd</code> paletą 256-kolorową <code>.pcx</code>.
@@ -299,6 +312,7 @@
                 <option value="existing">Wybierz inną istniejącą paletę</option>
                 <option value="recolor">Utwórz nową paletę kolorów (.pcx)</option>
                 <option value="upload">Wgraj własny plik .pcx (256 kolorów)</option>
+                <option value="sprite">Własny obrazek PNG (nowa biblioteka .bmd — eksperymentalne)</option>
               </select>
             </label>
             <label id="houseExistingPalWrap" hidden>
@@ -352,6 +366,18 @@
                 <input type="file" id="housePcxUpload" accept=".pcx">
               </label>
               <p class="muted small" id="housePcxUploadInfo">Nie wybrano pliku.</p>
+            </div>
+
+            <div id="houseSpriteControls" class="inner" hidden>
+              <label>
+                <span>Obrazek budynku PNG (1 plik, tło przezroczyste)</span>
+                <input type="file" id="houseSpriteFile" accept="image/png">
+              </label>
+              <p class="muted small" id="houseSpriteInfo">
+                Tworzy <code>ls_house_&lt;nazwa&gt;.bmd</code> (+ cień) i paletę z PNG.
+                Eksperymentalne: warstwy budowy wskażą klatkę 0, animacja drzwi zostanie usunięta
+                — wymaga testu w grze.
+              </p>
             </div>
           </div>
         </fieldset>

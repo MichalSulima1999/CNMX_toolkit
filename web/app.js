@@ -17,7 +17,9 @@ const state = {
   goodPreviewJson: null,
   housePreviewJson: null,
   goodUploadBase64: null,
+  goodSpriteBase64: [],
   houseUploadBase64: null,
+  houseSpriteBase64: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -481,10 +483,18 @@ function readFileAsBase64(file) {
 function syncGoodGfxUI() {
   const mode = $("goodGfxMode").value;
   $("goodExistingPalWrap").hidden = mode !== "existing";
-  const custom = mode === "recolor" || mode === "upload";
+  const custom = mode === "recolor" || mode === "upload" || mode === "sprite";
   $("goodCustomGfxBox").hidden = !custom;
   $("goodRecolorControls").hidden = mode !== "recolor";
   $("goodUploadControls").hidden = mode !== "upload";
+  $("goodSpriteControls").hidden = mode !== "sprite";
+  if (mode === "sprite") {
+    const lt = $("goodLtSelect");
+    if (lt.value !== "__new__") {
+      lt.value = "__new__";
+      syncGoodLtUI();
+    }
+  }
   if (mode === "recolor") refreshPalettePreview("goods");
 }
 
@@ -496,10 +506,11 @@ function syncGoodLtUI() {
 function syncHouseGfxUI() {
   const mode = $("houseGfxMode").value;
   $("houseExistingPalWrap").hidden = mode !== "existing";
-  const custom = mode === "recolor" || mode === "upload";
+  const custom = mode === "recolor" || mode === "upload" || mode === "sprite";
   $("houseCustomGfxBox").hidden = !custom;
   $("houseRecolorControls").hidden = mode !== "recolor";
   $("houseUploadControls").hidden = mode !== "upload";
+  $("houseSpriteControls").hidden = mode !== "sprite";
   if (mode === "recolor") refreshPalettePreview("houses");
 }
 
@@ -708,7 +719,7 @@ function readGoodPayload() {
     replace_name: f.replace_name.checked,
   };
 
-  if (gfxMode === "recolor" || gfxMode === "upload") {
+  if (gfxMode === "recolor" || gfxMode === "upload" || gfxMode === "sprite") {
     payload.custom_graphic = {
       mode: gfxMode,
       palette_name: f.gfx_palette_name.value,
@@ -719,6 +730,7 @@ function readGoodPayload() {
       strength: f.gfx_strength.value,
       brightness: f.gfx_brightness.value,
       pcx_base64: gfxMode === "upload" ? state.goodUploadBase64 : null,
+      sprite_pngs_base64: gfxMode === "sprite" ? state.goodSpriteBase64 : null,
       create_landscape: isNewLt,
       pile_template: f.pile_template.value,
       pile_editname: f.pile_editname.value,
@@ -786,7 +798,7 @@ function readHousePayload() {
       mode: "existing",
       palette_names: [f.house_existing_pal.value],
     };
-  } else if (gfxMode === "recolor" || gfxMode === "upload") {
+  } else if (gfxMode === "recolor" || gfxMode === "upload" || gfxMode === "sprite") {
     payload.custom_graphic = {
       mode: gfxMode,
       palette_name: f.house_gfx_palette_name.value,
@@ -795,6 +807,8 @@ function readHousePayload() {
       strength: f.house_strength.value,
       brightness: f.house_brightness.value,
       pcx_base64: gfxMode === "upload" ? state.houseUploadBase64 : null,
+      sprite_pngs_base64:
+        gfxMode === "sprite" && state.houseSpriteBase64 ? [state.houseSpriteBase64] : null,
     };
   }
   return payload;
@@ -1067,6 +1081,26 @@ function bindEvents() {
       renderTxError($("goodResult"), err);
     }
   });
+  $("goodSpriteFiles").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []).slice(0, 5);
+    state.goodSpriteBase64 = [];
+    if (!files.length) {
+      $("goodSpriteInfo").textContent = "Nie wybrano plików PNG.";
+      invalidateGoodPreview();
+      return;
+    }
+    try {
+      const blobs = [];
+      for (const file of files) blobs.push(await readFileAsBase64(file));
+      state.goodSpriteBase64 = blobs;
+      $("goodSpriteInfo").textContent =
+        `Wczytano ${files.length} PNG: ` + files.map((f) => `${f.name} (${f.size} B)`).join(", ");
+      invalidateGoodPreview();
+    } catch (err) {
+      state.goodSpriteBase64 = [];
+      renderTxError($("goodResult"), err);
+    }
+  });
 
   // Budynek: widocznosc sekcji
   $("houseGfxMode").addEventListener("change", () => { syncHouseGfxUI(); invalidateHousePreview(); });
@@ -1117,6 +1151,23 @@ function bindEvents() {
       invalidateHousePreview();
     } catch (err) {
       state.houseUploadBase64 = null;
+      renderTxError($("houseResult"), err);
+    }
+  });
+  $("houseSpriteFile").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      state.houseSpriteBase64 = null;
+      $("houseSpriteInfo").textContent = "Nie wybrano pliku PNG.";
+      invalidateHousePreview();
+      return;
+    }
+    try {
+      state.houseSpriteBase64 = await readFileAsBase64(file);
+      $("houseSpriteInfo").textContent = `Wczytano: ${file.name} (${file.size} B)`;
+      invalidateHousePreview();
+    } catch (err) {
+      state.houseSpriteBase64 = null;
       renderTxError($("houseResult"), err);
     }
   });

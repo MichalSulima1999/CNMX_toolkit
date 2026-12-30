@@ -64,6 +64,11 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
   albo upload własnego 8-bitowego `.pcx` → zapis do `Data/engine2d/bin/palettes/goods/`,
   rejestracja w `palettes.cif` i `randompalette.cif`, oraz opcjonalne utworzenie nowego
   `landscapetype` (`transition 3 <lt> 2 -1 <id>`) i sterty w `landscapes.cif`.
+* **Własny obrazek PNG sterty** (`core/bmd.py` + `core/sprite.py`, tryb `sprite`):
+  1–5 plików PNG (sterty 1..5) → kwantyzacja kolorów do palety (median cut, ≤255 kolorów),
+  nowy `.pcx`, nowa biblioteka `Data/engine2d/bin/bobs/ls_goods_<nazwa>.bmd` (klatki typu 4,
+  piksel 2 B `[indeks, 0xFF]`, RLE) + cień `_s.bmd` (typ 2), a w `landscapes.cif` wpis
+  `GfxBobLibs`, `GfxFrames` i `GfxPalette` wskazują nowe pliki.
 * Opcjonalnie dopisuje `[modded_good]` w `CN.PLMOD/types/cnmx_goods.ini` (limit 32),
   kategorię `1..6` w `CN.PLMOD/types/goodcategories.ini` (kategoria `0` zabroniona)
   oraz mapowanie `<landscapetype> = <id>` w `CN.PLMOD/types/landscape_good_map.ini`.
@@ -82,6 +87,10 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
 * Opcjonalna zmiana palety budynku: wybór istniejącej palety, rekolor bazowego
   `.pcx` (`haus*.pcx`) albo upload własnego 8-bitowego `.pcx` → `palettes/landscapes/`
   + `palettes.cif` + `GfxPalette` w `[GfxHouse]`.
+* **Własny obrazek PNG budynku** (tryb `sprite`, eksperymentalny): PNG → nowa paleta +
+  `ls_house_<nazwa>.bmd` (+ cień), `[GfxHouse]` dostaje nowe `GfxBobLibs`, `GfxBobId 0 0`,
+  `GfxPalette`; warstwy budowy wskazują klatkę 0, animacja drzwi jest usuwana
+  (wymaga testu w grze).
 * Przyjazne listy rozwijane z nazwami dla wszystkich ID (wolne ID, wzorce, składniki,
   pracownicy, produkcja, magazyn, `logicmaintype`, kategoria, rejestr CNMX).
 * Przypomina o ręcznym wpisie `allowhouse`/`needforhouse` w `tribetypes.ini`
@@ -112,16 +121,18 @@ Wymagania: Python 3.11+ (testowane na 3.15), tylko biblioteka standardowa.
 python -m unittest discover -s tests -v
 ```
 
-52 testy: inwentarz, serwer (smoke + podgląd palet + endpointy kreatorów na kopiach),
+63 testy: inwentarz, serwer (smoke + podgląd palet + endpointy kreatorów na kopiach),
 `test_inifile.py`, `test_cif.py`, `test_safeio.py`, `test_goods.py`,
-`test_houses.py`, `test_graphics.py`. **Testy nigdy nie modyfikują prawdziwych danych gry** — wszystkie
+`test_houses.py`, `test_graphics.py`, `test_bmd.py`, `test_sprite.py`.
+**Testy nigdy nie modyfikują prawdziwych danych gry** — wszystkie
 edycje wykonywane są na kopiach w katalogu tymczasowym.
 
 ## Struktura
 
 ```
 core/    parsowanie INI/CIF, tabele, nazwy, limity, inwentarz,
-         inifile.py, cif.py, safeio.py, graphics.py, goods.py, houses.py
+         inifile.py, cif.py, safeio.py, graphics.py, goods.py, houses.py,
+         bmd.py (dekoder/koder bibliotek sprite'ow .bmd), sprite.py (PNG -> paleta + .bmd)
 server/  lokalny serwer HTTP + API JSON (inwentarz + preview/apply kreatorów)
 web/     interfejs (HTML/CSS/JS, bez zależności zewnętrznych)
 tests/   testy read-only na grze + testy I/O/kreatorów/API na kopiach

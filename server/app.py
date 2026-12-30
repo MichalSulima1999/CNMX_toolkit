@@ -132,18 +132,41 @@ def _req_int(payload: dict, key: str) -> int:
     return value
 
 
-def _decode_pcx_base64(raw: str | None) -> bytes | None:
+def _decode_base64(raw: str | None, *, max_bytes: int = MAX_PCX_UPLOAD_BYTES, label: str = "PCX") -> bytes | None:
     if not raw:
         return None
     text = str(raw).strip()
     if "," in text and text.lower().startswith("data:"):
         text = text.split(",", 1)[1]
-    if len(text) > (MAX_PCX_UPLOAD_BYTES * 2):
-        raise ValidationError([f"plik PCX przekracza limit {MAX_PCX_UPLOAD_BYTES} B"])
+    if len(text) > (max_bytes * 2):
+        raise ValidationError([f"plik {label} przekracza limit {max_bytes} B"])
     try:
         return base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ValidationError([f"niepoprawne dane base64 pliku PCX: {exc}"]) from exc
+        raise ValidationError([f"niepoprawne dane base64 pliku {label}: {exc}"]) from exc
+
+
+def _decode_pcx_base64(raw: str | None) -> bytes | None:
+    return _decode_base64(raw, max_bytes=MAX_PCX_UPLOAD_BYTES, label="PCX")
+
+
+def _decode_png_base64_list(raw) -> list[bytes] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        items = [raw] if raw.strip() else []
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        raise ValidationError(["pole 'sprite_pngs_base64' musi byc lista"])
+    out: list[bytes] = []
+    for i, item in enumerate(items):
+        if not isinstance(item, str):
+            raise ValidationError([f"sprite_pngs_base64[{i}] musi byc tekstem base64"])
+        blob = _decode_base64(item, max_bytes=1024 * 1024, label=f"PNG #{i + 1}")
+        if blob:
+            out.append(blob)
+    return out
 
 
 def _parse_int_list(raw, key: str) -> list[int] | None:
@@ -222,7 +245,7 @@ def parse_good_request(payload: dict) -> CreateGoodRequest:
 
     cg_raw = payload.get("custom_graphic")
     custom_graphic: CustomGoodGraphicSpec | None = None
-    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("recolor", "upload"):
+    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("recolor", "upload", "sprite"):
         mode = str(cg_raw["mode"])
         custom_graphic = CustomGoodGraphicSpec(
             mode=mode,
@@ -234,6 +257,11 @@ def parse_good_request(payload: dict) -> CreateGoodRequest:
             strength=_opt_float(cg_raw, "strength", 0.85),
             brightness=_opt_float(cg_raw, "brightness", 1.0),
             pcx_bytes=_decode_pcx_base64(cg_raw.get("pcx_base64")) if mode == "upload" else None,
+            sprite_pngs=(
+                _decode_png_base64_list(cg_raw.get("sprite_pngs_base64"))
+                if mode == "sprite"
+                else None
+            ),
             create_landscape=bool(cg_raw.get("create_landscape", False)),
             pile_template=str(cg_raw.get("pile_template") or "stone pile 01"),
             pile_editname=str(cg_raw.get("pile_editname") or ""),
@@ -272,7 +300,7 @@ def parse_house_request(payload: dict) -> CreateHouseRequest:
 
     cg_raw = payload.get("custom_graphic")
     custom_graphic: CustomHouseGraphicSpec | None = None
-    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("existing", "recolor", "upload"):
+    if isinstance(cg_raw, dict) and cg_raw.get("mode") in ("existing", "recolor", "upload", "sprite"):
         mode = str(cg_raw["mode"])
         pal_names_raw = cg_raw.get("palette_names")
         if isinstance(pal_names_raw, str):
@@ -290,6 +318,11 @@ def parse_house_request(payload: dict) -> CreateHouseRequest:
             strength=_opt_float(cg_raw, "strength", 0.75),
             brightness=_opt_float(cg_raw, "brightness", 1.0),
             pcx_bytes=_decode_pcx_base64(cg_raw.get("pcx_base64")) if mode == "upload" else None,
+            sprite_pngs=(
+                _decode_png_base64_list(cg_raw.get("sprite_pngs_base64"))
+                if mode == "sprite"
+                else None
+            ),
         )
 
     return CreateHouseRequest(

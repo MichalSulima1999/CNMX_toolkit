@@ -327,7 +327,15 @@ def append_landscape_pile(
     new_editname: str,
     lt_id: int,
     gfx_palette: str,
+    *,
+    bob_libs: tuple[str, str] | None = None,
+    frames: list[tuple[int, int]] | None = None,
 ) -> None:
+    """Klonuje stertę z szablonu.
+
+    `bob_libs` = para (kolor, cien) sciezek Windows do `GfxBobLibs`;
+    `frames` = lista (valency, indeks_klatki) do `GfxFrames`.
+    """
     source_sec: Section | None = None
     for sec in editor.ini.sections("GfxLandscape"):
         en = editor.ini.find_entry(sec, "EditName")
@@ -342,6 +350,7 @@ def append_landscape_pile(
         raise GraphicsError(f"brak szablonu sterty '{template_editname}' w landscapes.cif")
 
     entries: list[tuple[str, str]] = []
+    frames_written = False
     for entry in editor.ini.entries(source_sec):
         if entry.key == "EditName":
             entries.append(("EditName", f'"{new_editname}"'))
@@ -349,11 +358,21 @@ def append_landscape_pile(
             entries.append(("LogicType", str(lt_id)))
         elif entry.key == "GfxPalette":
             entries.append(("GfxPalette", f'"{gfx_palette}"'))
+        elif entry.key == "GfxBobLibs" and bob_libs is not None:
+            entries.append(("GfxBobLibs", f'"{bob_libs[0]}" "{bob_libs[1]}"'))
+        elif entry.key == "GfxFrames" and frames is not None:
+            if not frames_written:
+                for val, fidx in frames:
+                    entries.append(("GfxFrames", f"{val} {fidx}"))
+                frames_written = True
         elif entry.key == "GfxTransition":
             parts = entry.value.split(None, 1)
             code = parts[0] if parts else "3"
             entries.append(("GfxTransition", f'{code} "{new_editname}"'))
         else:
             entries.append((entry.key, entry.value))
+    if frames is not None and not frames_written:
+        for val, fidx in frames:
+            entries.append(("GfxFrames", f"{val} {fidx}"))
 
     editor.ini.append_section("GfxLandscape", entries, style="cif")
