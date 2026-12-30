@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +18,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from core.goods import (  # noqa: E402
+    CNMX_GOODS_REL,
+    GOODCATEGORIES_REL,
+    GOODGRAPHICS_REL,
+    GOODTYPES_REL,
+    LANDSCAPE_GOOD_MAP_REL,
+    LANDSCAPETYPES_REL,
+    RANDOMPALETTE_REL,
+)
+from core.houses import HOUSE_GFX_REL, HOUSE_NAMES_REL, HOUSES_REL, JOBTYPES_REL  # noqa: E402
 from server.app import AppState, Handler  # noqa: E402
 
 CONFIG = json.loads((REPO_ROOT / "config.json").read_text(encoding="utf-8"))
@@ -61,6 +74,124 @@ class ServerSmokeTest(unittest.TestCase):
         status, body = self.get("/api/table?name=goods")
         self.assertEqual(status, 200)
         self.assertGreater(len(json.loads(body)["rows"]), 0)
+
+    def test_options(self):
+        status, body = self.get("/api/options")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn("good_coal", data["palettes"])
+        self.assertIn(50, data["free_good_ids"])
+        self.assertTrue(any(h["id"] == 57 and h["single_level_gfx"] for h in data["houses"]))
+
+
+@unittest.skipUnless(
+    GAME_DIR.is_dir() and (GAME_DIR / "mapper tools" / "cif2txt.exe").is_file(),
+    "brak gry lub cif2txt",
+)
+class ServerCreatorEndpointsTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="cnmx-srv-test-")
+        self.root = Path(self._tmp.name)
+        self.game = self.root / "game"
+        self.backups = self.root / "backups"
+        rels = [
+            GOODTYPES_REL,
+            Path("Data") / "text" / LANG / "strings" / "gameobjects" / "goods.ini",
+            GOODGRAPHICS_REL,
+            CNMX_GOODS_REL,
+            GOODCATEGORIES_REL,
+            LANDSCAPE_GOOD_MAP_REL,
+            LANDSCAPETYPES_REL,
+            RANDOMPALETTE_REL,
+            HOUSES_REL,
+            HOUSE_NAMES_REL,
+            HOUSE_GFX_REL,
+            JOBTYPES_REL,
+            Path("mapper tools") / "cif2txt.exe",
+        ]
+        for rel in rels:
+            src = GAME_DIR / rel
+            if src.is_file():
+                dst = self.game / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        # kopiujemy DLL jesli cif2txt lezy obok nich
+        for dll in (GAME_DIR / "mapper tools").glob("*.dll"):
+            shutil.copy2(dll, self.game / "mapper tools" / dll.name)
+
+        Handler.state = AppState(self.game, LANG, backup_root=self.backups)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def post_json(self, path: str, payload: dict):
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.base + path,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, json.loads(exc.read())
+
+    def test_goods_preview_apply_and_validation_error(self):
+        bad_status, bad_data = self.post_json(
+            "/api/goods/preview",
+            {"good_id": 127, "source_id": 66, "engine_name": "x", "display_name_sg": "X"},
+        )
+        self.assertEqual(bad_status, 400)
+        self.assertFalse(bad_data["ok"])
+
+        payload = {
+            "good_id": 50,
+            "source_id": 66,
+            "engine_name": "resin",
+            "display_name_sg": "Żywica",
+            "palette": "good_stone",
+            "landscapetype": 1,
+            "production_input_goods": "5",
+            "replace_name": True,
+            "registry": {"enabled": True, "job": 56, "house": 57, "carry_type": 0, "carry_source": 0, "icon_fallback": 3},
+        }
+        st_prev, prev = self.post_json("/api/goods/preview", payload)
+        self.assertEqual(st_prev, 200)
+        self.assertEqual(prev["status"], "dry-run")
+        self.assertFalse(self.backups.exists())
+
+        st_app, app = self.post_json("/api/goods/apply", payload)
+        self.assertEqual(st_app, 200)
+        self.assertEqual(app["status"], "written")
+        self.assertTrue(Path(app["backup_dir"]).is_dir())
+
+    def test_houses_preview_and_apply(self):
+        payload = {
+            "house_id": 58,
+            "source_id": 57,
+            "debugname": "work test hut api",
+            "display_name_sg": "Chata API",
+            "workers": "56 1",
+            "productions": "66",
+            "stocks": "5 1 1\n66 15 0",
+        }
+        st_prev, prev = self.post_json("/api/houses/preview", payload)
+        self.assertEqual(st_prev, 200)
+        self.assertEqual(prev["status"], "dry-run")
+
+        st_app, app = self.post_json("/api/houses/apply", payload)
+        self.assertEqual(st_app, 200)
+        self.assertEqual(app["status"], "written")
+        self.assertTrue(Path(app["backup_dir"]).is_dir())
 
 
 if __name__ == "__main__":

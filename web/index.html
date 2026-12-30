@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CNMX Toolkit — inwentarz danych</title>
+  <title>CNMX Toolkit — inwentarz i kreatory danych</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <h1>CNMX Toolkit</h1>
-      <span class="badge badge-soft" id="version">M0</span>
+      <span class="badge badge-soft" id="version">M1</span>
     </div>
     <div class="meta">
       <span id="gameDir" class="muted">—</span>
@@ -27,9 +27,9 @@
       <ul id="warningList"></ul>
     </section>
 
-    <nav class="tabs" id="tabs" aria-label="Tabele"></nav>
+    <nav class="tabs" id="tabs" aria-label="Tabele i kreatory"></nav>
 
-    <section class="panel">
+    <section class="panel" id="tablePanel">
       <div class="toolbar">
         <div>
           <h2 id="tableTitle">—</h2>
@@ -54,6 +54,165 @@
         </table>
         <p id="empty" class="muted empty" hidden>Brak wierszy.</p>
       </div>
+    </section>
+
+    <section class="panel creator" id="goodCreatorPanel" hidden>
+      <div class="toolbar">
+        <div>
+          <h2>Nowe dobro</h2>
+          <p class="muted small">
+            Najpierw wygeneruj podgląd diff (dry-run). Zapis tworzy kopię zapasową w
+            <code id="goodBackupRoot">—</code>.
+          </p>
+        </div>
+        <span class="badge badge-soft" id="cnmxRegistryBadge">rejestr: —</span>
+      </div>
+
+      <form id="goodForm" class="form-grid">
+        <label>
+          <span>ID dobra (1..126)</span>
+          <input name="good_id" type="number" min="1" max="126" required>
+        </label>
+        <label>
+          <span>Wzorzec (source_id)</span>
+          <select name="source_id" id="goodSourceSelect" required></select>
+        </label>
+        <label>
+          <span>Nazwa silnika (<code>name</code>)</span>
+          <input name="engine_name" type="text" placeholder="np. resin" required>
+        </label>
+        <label>
+          <span>Nazwa PL (l. poj.)</span>
+          <input name="display_name_sg" type="text" placeholder="np. Żywica" required>
+        </label>
+        <label>
+          <span>Nazwa PL (l. mn.)</span>
+          <input name="display_name_pl" type="text" placeholder="puste = jak wyżej">
+        </label>
+        <label>
+          <span>Paleta (<code>goodgraphics.cif</code>)</span>
+          <select name="palette" id="goodPaletteSelect"></select>
+        </label>
+        <label>
+          <span><code>landscapetype</code> (1..126; &gt;66 musi być &ge;2)</span>
+          <input name="landscapetype" type="number" min="1" max="126" value="1">
+        </label>
+        <label>
+          <span>Kategoria UI (1..6, opcjonalnie)</span>
+          <select name="category">
+            <option value="">(brak wpisu)</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+            <option value="6">6</option>
+          </select>
+        </label>
+        <label>
+          <span>Składniki produkcji (ID po przecinku)</span>
+          <input name="production_input_goods" type="text" placeholder="np. 5 (zostaw puste = z wzorca)">
+        </label>
+        <label>
+          <span><code>atomicForProduction</code> (opcjonalnie)</span>
+          <input name="atomic_for_production" type="number" min="0" placeholder="z wzorca">
+        </label>
+
+        <div class="span-full checks-row">
+          <label class="check"><input name="is_input" type="checkbox" checked> <code>isInputGoodFlag</code></label>
+          <label class="check"><input name="is_house" type="checkbox" checked> <code>isProducedInHouseFlag</code></label>
+          <label class="check"><input name="is_map" type="checkbox"> <code>isProducedOnMapFlag</code></label>
+          <label class="check"><input name="clear_harvest_fields" type="checkbox" checked> wyczyść pola zbioru z mapy</label>
+          <label class="check"><input name="register_landscape_map" type="checkbox"> dopisz do <code>landscape_good_map.ini</code></label>
+          <label class="check"><input name="replace_name" type="checkbox"> nadpisz istniejące <code>stringn</code></label>
+        </div>
+
+        <fieldset class="span-full fieldset">
+          <legend>
+            <label class="check"><input name="reg_enabled" id="goodRegToggle" type="checkbox"> Rejestr CNMX (<code>cnmx_goods.ini</code>)</label>
+          </legend>
+          <div id="goodRegFields" class="form-grid inner" hidden>
+            <label><span><code>job</code></span><input name="reg_job" type="number" min="0" value="0"></label>
+            <label><span><code>house</code></span><input name="reg_house" type="number" min="0" value="0"></label>
+            <label><span><code>carry_type</code></span><input name="reg_carry_type" type="number" min="0" max="126" value="0"></label>
+            <label><span><code>carry_source</code></span><input name="reg_carry_source" type="number" min="0" max="126" value="0"></label>
+            <label><span><code>icon_fallback</code></span><input name="reg_icon_fallback" type="number" min="0" value="3"></label>
+          </div>
+        </fieldset>
+
+        <div class="span-full actions">
+          <button type="button" class="btn btn-primary" id="goodPreviewBtn">Podgląd diff (dry-run)</button>
+          <button type="button" class="btn btn-danger" id="goodApplyBtn" disabled>Zastosuj z backupem</button>
+        </div>
+      </form>
+
+      <div id="goodResult" class="tx-result" hidden></div>
+    </section>
+
+    <section class="panel creator" id="houseCreatorPanel" hidden>
+      <div class="toolbar">
+        <div>
+          <h2>Nowy budynek</h2>
+          <p class="muted small">
+            Klonuje <code>[logichousetype]</code>, nazwę PL i 1-poziomowy <code>[GfxHouse]</code>.
+            Kopie zapasowe: <code id="houseBackupRoot">—</code>.
+          </p>
+        </div>
+      </div>
+
+      <form id="houseForm" class="form-grid">
+        <label>
+          <span>ID budynku (1..126)</span>
+          <input name="house_id" type="number" min="1" max="126" required>
+        </label>
+        <label>
+          <span>Wzorzec (<code>source_id</code>)</span>
+          <select name="source_id" id="houseSourceSelect" required></select>
+        </label>
+        <label>
+          <span><code>debugname</code> (unikalna dla skryptów map)</span>
+          <input name="debugname" type="text" placeholder="np. work resin maker" required>
+        </label>
+        <label>
+          <span>Nazwa PL (l. poj.)</span>
+          <input name="display_name_sg" type="text" placeholder="np. Chata żywiczarza" required>
+        </label>
+        <label>
+          <span>Nazwa PL (l. mn.)</span>
+          <input name="display_name_pl" type="text" placeholder="puste = jak wyżej">
+        </label>
+        <label>
+          <span><code>EditName</code> w <code>[GfxHouse]</code></span>
+          <input name="edit_name" type="text" placeholder="puste = jak nazwa PL">
+        </label>
+        <label>
+          <span><code>logicmaintype</code> (opcjonalnie)</span>
+          <input name="logicmaintype" type="number" min="0" placeholder="z wzorca">
+        </label>
+        <label>
+          <span>Produkcja (ID dóbr po przecinku, opcj.)</span>
+          <input name="productions" type="text" placeholder="zostaw puste = z wzorca">
+        </label>
+        <label class="span-half">
+          <span>Pracownicy (linia: <code>job_id liczba</code>, opcj.)</span>
+          <textarea name="workers" rows="3" placeholder="np.&#10;56 1&#10;24 1"></textarea>
+        </label>
+        <label class="span-half">
+          <span>Magazyn (linia: <code>good_id limit tryb</code>, opcj.)</span>
+          <textarea name="stocks" rows="3" placeholder="np.&#10;5 1 1&#10;66 15 0"></textarea>
+        </label>
+
+        <div class="span-full checks-row">
+          <label class="check"><input name="replace_name" type="checkbox"> nadpisz istniejące <code>stringn</code></label>
+        </div>
+
+        <div class="span-full actions">
+          <button type="button" class="btn btn-primary" id="housePreviewBtn">Podgląd diff (dry-run)</button>
+          <button type="button" class="btn btn-danger" id="houseApplyBtn" disabled>Zastosuj z backupem</button>
+        </div>
+      </form>
+
+      <div id="houseResult" class="tx-result" hidden></div>
     </section>
   </main>
 

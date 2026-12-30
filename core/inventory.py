@@ -10,7 +10,7 @@ from .limits import describe_limits
 from .names import load_good_graphics, load_names
 from .tables import TABLES, int0, load_table_records
 
-VERSION = "0.1.0-m0"
+VERSION = "0.2.0-m1"
 
 
 def _id_of(record: dict, id_key: str) -> int | None:
@@ -209,7 +209,7 @@ def build_report(game_dir: Path, lang: str, cache_dir: Path) -> dict:
     return {
         "tool": "cnmx-toolkit",
         "version": VERSION,
-        "scope": "read-only inventory (M0)",
+        "scope": "inventory + safe creators (M1/M2)",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "game_dir": str(game_dir),
         "lang": lang,
